@@ -183,7 +183,7 @@ fn wireless_receiver_shows_valid_battery_and_falls_back_to_unknown() {
     h.app.wireless_focus=Some("usb:test".into());
     h.frame(vec![]);
     let labels=texts(&h);
-    for label in ["72%","充电中","2.4G 接收器"] {
+    for label in ["72%","充电中","USB 外设电量"] {
         assert!(labels.iter().any(|s|s==label),"缺少 {label}");
     }
     h.receivers[0]=receiver_fixture();
@@ -191,6 +191,27 @@ fn wireless_receiver_shows_valid_battery_and_falls_back_to_unknown() {
     let labels=texts(&h);
     assert!(labels.iter().any(|s|s=="2.4G 接收器 · 电量未知"));
     assert!(!labels.iter().any(|s|s=="0%"||s=="72%"));
+}
+
+#[test]
+fn peripheral_coarse_and_wired_status_do_not_display_fake_percentages() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.bt=vec![Device{id:"xinput-slot:0".into(),name:"Xbox / XInput 手柄 1".into(),kind:DeviceKind::Gamepad,
+        battery_status:Some("电量低"),..Default::default()}];
+    h.receivers=vec![Device{id:"usb:wired".into(),name:"MelGeek CENTAURI80 EV".into(),kind:DeviceKind::Keyboard,
+        battery_status:Some("有线 / 不适用"),..Default::default()}];
+    open_page(&mut h);
+    h.app.wireless_focus=Some("xinput-slot:0".into());h.frame(vec![]);
+    let labels=texts(&h);
+    assert!(labels.iter().any(|s|s=="电量低"));
+    assert!(labels.iter().any(|s|s=="XInput 档位 · 非百分比"));
+    assert!(!labels.iter().any(|s|s=="25%"||s=="0%"||s=="100%"));
+    h.app.wireless_focus=Some("usb:wired".into());h.frame(vec![]);
+    let labels=texts(&h);
+    assert!(labels.iter().any(|s|s=="有线 / 不适用"));
+    assert!(labels.iter().any(|s|s=="USB 有线设备"));
+    assert!(!labels.iter().any(|s|s=="100%"||s=="XInput 档位 · 非百分比"));
 }
 
 #[test]
@@ -417,7 +438,7 @@ fn wireless_legacy_pins_migrate_unless_mode_is_explicit() {
     }
 }
 
-fn wireless_settings_capture(h:&mut H,height:f32)->std::sync::Arc<Mutex<Option<egui::FullOutput>>> {
+fn wireless_settings_capture(h:&mut H,height:f32,events:std::sync::Arc<Mutex<Vec<egui::Event>>>)->std::sync::Arc<Mutex<Option<egui::FullOutput>>> {
     h.app.open_settings();
     h.ctx.set_embed_viewports(false);
     let output=std::sync::Arc::new(Mutex::new(None));
@@ -426,7 +447,8 @@ fn wireless_settings_capture(h:&mut H,height:f32)->std::sync::Arc<Mutex<Option<e
         let id=viewport.ids.this;
         let raw=egui::RawInput{
             viewport_id:id,screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(690.0,height))),
-            viewports:std::iter::once((id,egui::ViewportInfo::default())).collect(),..Default::default()
+            viewports:std::iter::once((id,egui::ViewportInfo::default())).collect(),
+            events:std::mem::take(&mut *events.lock().unwrap()),..Default::default()
         };
         *capture.lock().unwrap()=Some(ctx.run(raw,|ctx|(viewport.viewport_ui_cb)(ctx)));
     });
@@ -438,7 +460,8 @@ fn wireless_settings_controls_are_in_their_own_page() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
     h.app.wireless_devices=fixture();
-    let output=wireless_settings_capture(&mut h,560.0);
+    let events=std::sync::Arc::new(Mutex::new(Vec::new()));
+    let output=wireless_settings_capture(&mut h,560.0,events.clone());
     let mut raster=crate::preview_raster::Raster::new(690,560);
     for (tab,name,visible,hidden) in [
         (10,"wireless-page-management",vec!["无线设备电量"],vec!["常驻样式","常驻设备","电量提醒","安装兼容包…"]),
@@ -446,15 +469,23 @@ fn wireless_settings_controls_are_in_their_own_page() {
         (6,"wireless-notifications",vec!["蓝牙设备连接"],vec!["无线设备电量","电量提醒"]),
     ] {
         h.app.settings_tab=tab;
-        for _ in 0..3 {
+        let mut labels=std::collections::HashSet::new();
+        for frame_index in 0..18 {
+            if frame_index >= 3 {
+                events.lock().unwrap().extend([
+                    egui::Event::PointerMoved(egui::pos2(450.0,350.0)),
+                    egui::Event::MouseWheel{unit:egui::MouseWheelUnit::Point,delta:egui::vec2(0.0,-180.0),modifiers:Default::default()},
+                ]);
+            }
             let _=h.ctx.run(Default::default(),|ctx|h.app.settings_ui(ctx,false));
             let frame=output.lock().unwrap().take().unwrap();
             raster.update_textures(&frame.textures_delta);
             h.shapes=frame.shapes;
+            labels.extend(texts(&h));
+            if frame_index >= 2 && visible.iter().all(|&label|labels.contains(label)) {break;}
         }
-        let labels=texts(&h);
-        for label in visible {assert!(labels.iter().any(|s|s==label),"缺少 {label}");}
-        for label in hidden {assert!(!labels.iter().any(|s|s==label),"意外显示 {label}");}
+        for label in visible {assert!(labels.contains(label),"{name} 缺少 {label}");}
+        for label in hidden {assert!(!labels.contains(label),"{name} 意外显示 {label}");}
         if let Some(dest)=std::env::var_os("DAOZAI_BLUETOOTH_PREVIEW_DIR") {
             let dest=std::path::PathBuf::from(dest);
             std::fs::create_dir_all(&dest).unwrap();

@@ -159,6 +159,8 @@ fn windows_samples(targets:&[Target],nodes:&[PnpNode],now:Instant)->Vec<Sample> 
 
 pub(super) fn run(tx:SyncSender<Vec<super::Device>>,stop:Arc<AtomicBool>) {
     let Some(_apartment)=Apartment::new() else {return};
+    let hid_readings=super::standard_hid::spawn(stop.clone());
+    let mut hid_devices=Vec::new();
     let (jobs,requests)=mpsc::sync_channel::<Vec<Target>>(1);
     let (results,readings)=mpsc::sync_channel::<Sample>(128);
     let gatt_stop=stop.clone();
@@ -191,9 +193,14 @@ pub(super) fn run(tx:SyncSender<Vec<super::Device>>,stop:Arc<AtomicBool>) {
                 }
                 let _=jobs.try_send(targets);
             }
-            while let Ok(reading)=readings.try_recv(){state.ingest(reading);}
-            if matches!(tx.try_send(state.devices(Instant::now())),Err(mpsc::TrySendError::Disconnected(_))){break;}
         }
+        // USB HID 和 XInput 不依赖本机是否存在/启用蓝牙适配器。
+        while let Ok(reading)=readings.try_recv(){state.ingest(reading);}
+        while let Ok(devices)=hid_readings.try_recv(){hid_devices=devices;}
+        let mut devices=state.devices(Instant::now());
+        devices.extend(hid_devices.clone());
+        devices.extend(super::controllers::snapshot());
+        if matches!(tx.try_send(devices),Err(mpsc::TrySendError::Disconnected(_))){break;}
         for _ in 0..20 {if stop.load(Ordering::Relaxed){break;}std::thread::sleep(Duration::from_millis(100));}
     }
     stop.store(true,Ordering::Relaxed);drop(jobs);if let Some(worker)=worker{let _=worker.join();}

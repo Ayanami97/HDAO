@@ -15,9 +15,18 @@ Get-Process daozai -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $ex
 }
 if(Test-Path -LiteralPath $exePath){Copy-Item -LiteralPath $exePath -Destination (Join-Path $installDir 'daozai-previous.exe') -Force}
 Copy-Item -LiteralPath $sourcePath -Destination $exePath -Force
-if(Test-Path -LiteralPath (Join-Path $PSScriptRoot '..\THIRD_PARTY_NOTICES.txt')){Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\THIRD_PARTY_NOTICES.txt') -Destination (Join-Path $installDir 'THIRD_PARTY_NOTICES.txt') -Force}
-if(Test-Path -LiteralPath (Join-Path $PSScriptRoot '..\LICENSE')){Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\LICENSE') -Destination (Join-Path $installDir 'LICENSE') -Force}
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'uninstall.ps1') -Destination (Join-Path $installDir 'uninstall.ps1') -Force
+$project = Split-Path $PSScriptRoot -Parent
+$bundled = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'bundle-files.txt') -Encoding UTF8
+foreach ($name in $bundled) {
+    $destination = Join-Path $installDir $name
+    New-Item -ItemType Directory -Path (Split-Path $destination -Parent) -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $project $name) -Destination $destination -Force
+}
+# 卸载器内嵌编译时同一份文件清单；卸载时不从用户可编辑的独立清单取路径。
+$uninstaller = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'uninstall.ps1'))
+$quotedFiles = $bundled | ForEach-Object { "'" + $_.Replace("'", "''") + "'" }
+$uninstaller = $uninstaller.Replace('<# BUNDLE_FILES #>', ($quotedFiles -join ', '))
+[IO.File]::WriteAllText((Join-Path $installDir 'uninstall.ps1'), $uninstaller, [Text.UTF8Encoding]::new($true))
 $shell=New-Object -ComObject WScript.Shell
 $entries=@(
     @((Join-Path $shell.SpecialFolders.Item('Desktop') '岛仔.lnk'),''),
@@ -28,6 +37,9 @@ foreach($entry in $entries){
     $link=$shell.CreateShortcut($entry[0]);$link.TargetPath=$exePath;$link.Arguments=$entry[1]
     $link.WorkingDirectory=$installDir;$link.IconLocation=$exePath+',0';$link.Description='岛仔 Daozai';$link.Save()
 }
+$guide = $shell.CreateShortcut((Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\岛仔音频插件说明.lnk'))
+$guide.TargetPath = Join-Path $installDir 'plugins\音频插件使用说明.txt'
+$guide.Save()
 $key='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Daozai'
 New-Item -Path $key -Force | Out-Null
 $version=(Get-Item -LiteralPath $exePath).VersionInfo.FileVersion

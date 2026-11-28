@@ -682,7 +682,7 @@ impl WgpuWinitRunning<'_> {
                 crate::scale_root_input(&mut raw_input, crate::root_viewport_scale());
             }
 
-            painter.handle_screenshots(&mut raw_input.events);
+            painter.handle_screenshots_for(viewport_id, &mut raw_input.events);
 
             (viewport_ui_cb, raw_input)
         };
@@ -781,14 +781,16 @@ impl WgpuWinitRunning<'_> {
                 true
             });
         }
-        let vsync_secs = painter.paint_and_update_textures(
+        let skip_root_present = viewport_id == ViewportId::ROOT && integration.frame.root_paint_suspended
+            && textures_delta.is_empty() && screenshot_commands.is_empty();
+        let vsync_secs = if skip_root_present { 0.0 } else { painter.paint_and_update_textures(
             viewport_id,
             pixels_per_point,
             app.clear_color(&egui_ctx.style().visuals),
             &clipped_primitives,
             &textures_delta,
             screenshot_commands,
-        );
+        ) };
         #[cfg(all(windows, feature = "direct-composition"))]
         if let Some(error) = painter.take_direct_composition_error() {
             return Err(error.into());

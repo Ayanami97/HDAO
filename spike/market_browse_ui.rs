@@ -876,7 +876,7 @@ impl LocalPlugins {
             if is_material {
                 "首次启用时授权读取岛体背后的屏幕画面"
             } else {
-                "无需外部权限"
+                "按插件清单授权，可在「已安装」管理权限"
             }
         });
         egui::Frame::new()

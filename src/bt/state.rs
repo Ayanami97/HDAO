@@ -16,9 +16,9 @@ impl DeviceKind {
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum BatterySource {Windows,Gatt,UsbReceiver}
+pub enum BatterySource {Windows,Gatt,UsbReceiver,HidStandard}
 impl BatterySource {
-    pub fn label(self)->&'static str {match self {Self::Windows=>"Windows 设备电量",Self::Gatt=>"蓝牙电池服务",Self::UsbReceiver=>"2.4G 接收器"}}
+    pub fn label(self)->&'static str {match self {Self::Windows=>"Windows 设备电量",Self::Gatt=>"蓝牙电池服务",Self::UsbReceiver=>"USB 外设电量",Self::HidStandard=>"标准 HID 电池字段"}}
 }
 
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -48,13 +48,23 @@ pub struct Device {
     pub reading:Option<BatteryReading>,
     pub charging_only:Option<(bool,Instant)>,
     pub connected:bool,
+    /// A source that only reports a coarse state (for example XInput) must
+    /// never populate `battery` with an invented percentage.
+    pub battery_status:Option<&'static str>,
 }
 impl Default for Device {
-    fn default()->Self {Self{id:String::new(),name:String::new(),battery:None,kind:DeviceKind::Other,reading:None,charging_only:None,connected:true}}
+    fn default()->Self {Self{id:String::new(),name:String::new(),battery:None,kind:DeviceKind::Other,reading:None,charging_only:None,connected:true,battery_status:None}}
 }
 impl Device {
     pub fn stale_at(&self,now:Instant)->bool {!self.connected||self.reading.as_ref().is_some_and(|r|now.saturating_duration_since(r.observed)>FRESH_FOR)}
-    pub fn summary(&self)->String {match self.battery.filter(|_|!self.stale_at(Instant::now())) {Some(b)=>format!("{} · 电量 {b}%",self.name),None=>self.name.clone()}}
+    pub fn battery_text(&self)->String {
+        if self.stale_at(Instant::now()) { return "电量已过期".into(); }
+        match self.battery {
+            Some(b)=>format!("{}{b}%",if self.reading.as_ref().is_some_and(|r|r.approximate){"≈"}else{""}),
+            None=>self.battery_status.unwrap_or("未上报电量").into(),
+        }
+    }
+    pub fn summary(&self)->String {match self.battery.filter(|_|!self.stale_at(Instant::now())) {Some(_)=>format!("{} · 电量 {}",self.name,self.battery_text()),None=>self.battery_status.filter(|_|self.connected).map_or_else(||self.name.clone(),|status|format!("{} · {status}",self.name))}}
 }
 
 #[derive(Clone,Debug)]
@@ -132,7 +142,7 @@ impl State {
                 let fresh=now.saturating_duration_since(r.observed)<=FRESH_FOR;
                 (fresh,fresh&&r.source==BatterySource::Gatt,r.observed)
             }).cloned();
-            Device{id:e.key.clone(),name:e.name.clone(),kind:e.kind,battery:reading.as_ref().map(|r|r.percent),reading,charging_only:None,connected:e.connected}
+            Device{id:e.key.clone(),name:e.name.clone(),kind:e.kind,battery:reading.as_ref().map(|r|r.percent),reading,charging_only:None,connected:e.connected,battery_status:None}
         }).collect();
         devices.sort_by(|a,b|b.connected.cmp(&a.connected).then_with(||a.id.cmp(&b.id)));devices
     }

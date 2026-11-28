@@ -1,0 +1,13 @@
+LICENSE
+LICENSE-MIT
+LICENSE-MIHOME
+LICENSE-WISLAND
+THIRD_PARTY_NOTICES.txt
+THIRD_PARTY_PERIPHERALS.txt
+docs\MIHOME-SOURCES.md
+docs\WISLAND-STYLE.md
+plugins\音频插件使用说明.txt
+plugins\genghao.sound\LICENSE
+plugins\genghao.sound\cover.png
+plugins\genghao.sound\main.js
+plugins\genghao.sound\plugin.json

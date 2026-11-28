@@ -159,12 +159,16 @@ impl Poller {
                             let reading = read(&slot.0, protocol)
                                 .filter(|(percent, _)| *percent <= 100)
                                 .map(|(percent, charging)| {
-                                    BatteryReading::new(
+                                    let mut reading = BatteryReading::new(
                                         percent,
                                         BatterySource::UsbReceiver,
                                         Instant::now(),
                                         charging,
-                                    )
+                                    );
+                                    // Strix Go exposes voltage; its quarter-step estimate is
+                                    // explicitly marked in every UI presentation.
+                                    reading.approximate = protocol == BatteryProtocol::AsusStrixGo;
+                                    reading
                                 });
                             let _ = tx.send(reading);
                             drop(slot);

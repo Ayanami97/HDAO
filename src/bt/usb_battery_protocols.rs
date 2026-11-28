@@ -11,6 +11,9 @@ mod hyperx;
 mod mchose;
 mod steelseries;
 mod xm2we;
+mod asus;
+mod rapoo;
+mod aula;
 
 use super::compat::BatteryProtocol;
 use super::usb_hid::{self, Handle};
@@ -44,6 +47,11 @@ pub(super) fn read(instance: &str, protocol: BatteryProtocol) -> Option<(u8, Opt
         BatteryProtocol::Vaxee4k => feature_mice::read_vaxee(instance),
         BatteryProtocol::MchoseM7Ultra => mchose::read_m7_ultra(instance),
         BatteryProtocol::MchoseA5ProMax => mchose::read_a5_pro_max(instance),
+        BatteryProtocol::AsusOmniKeyboard => asus::read_keyboard(instance),
+        BatteryProtocol::AsusStrixGo => asus::read_headset(instance),
+        BatteryProtocol::RapooVt9Pro => rapoo::read(instance, true),
+        BatteryProtocol::RapooGen2 => rapoo::read(instance, false),
+        BatteryProtocol::AulaL5Ultra => aula::read(instance),
     }
 }
 

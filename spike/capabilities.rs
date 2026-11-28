@@ -48,6 +48,7 @@ pub(super) const CAPABILITIES: &[Capability] = &[
     Capability { name: "timer", runtime: "js", role: Role::Helper },
     Capability { name: "storage", runtime: "js", role: Role::Helper },
     Capability { name: "action", runtime: "js", role: Role::Helper },
+    Capability { name: "audio.output", runtime: "js", role: Role::Helper },
     Capability { name: "event", runtime: "js", role: Role::Helper },
     Capability { name: "notice", runtime: "js", role: Role::Helper },
     Capability {
@@ -129,6 +130,9 @@ pub(super) fn check(runtime: &str, owner: &str, names: &[String]) -> Result<Vec<
     if seen.contains("action") && !seen.contains("status.page") {
         return Err("按钮和表单需要同时声明 status.page".into());
     }
+    if seen.contains("audio.output") && (!seen.contains("status.page") || !seen.contains("action")) {
+        return Err("音频输出需要同时声明 status.page 和 action".into());
+    }
     if seen.contains("status.canvas") && !seen.contains("status.page") {
         return Err("自绘画布需要同时声明 status.page".into());
     }
@@ -171,6 +175,7 @@ mod tests {
             ("js", "quota", &["quota.source", "settings", "timer"]),
             ("js", "status", &["status.page", "timer", "storage"]),
             ("js", "status", &["status.page", "status.canvas"]),
+            ("js", "status", &["status.page", "action", "audio.output"]),
             ("material", "appearance", &["appearance.material", "settings"]),
             ("assets", "pages", &["navigation.shortcuts"]),
             ("assets", "wireless", &["wireless.receivers"]),
@@ -200,6 +205,8 @@ mod tests {
         for (runtime, owner, list) in [
             ("js", "tasks", &["network", "card"][..]),
             ("js", "status", &["status.canvas"]),
+            ("js", "status", &["status.page", "audio.output"]),
+            ("js", "tasks", &["card", "action", "audio.output"]),
             ("js", "tasks", &["card", "card"]),
             ("js", "calendar", &["card", "calendar.marker"]),
             ("js", "tasks", &["calendar.marker"]),

@@ -1,6 +1,8 @@
 //! 本地开发包的安装、状态及卡片执行。每次操作原子保存一个插件的快照。
 #[path = "plugin_interactions.rs"]
 mod interactions;
+#[path = "audio_output.rs"]
+mod audio_output;
 #[path = "appearance_assets.rs"]
 pub(crate) mod appearance_assets;
 #[path = "canvas_images.rs"]
@@ -242,6 +244,8 @@ struct Record {
     storage: Value,
     #[serde(default)]
     material_granted: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    audio_output_granted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_grant: Option<SourceGrant>,
     #[cfg(windows)]
@@ -370,6 +374,8 @@ pub struct MaterialSpec<'a> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Output {
+    #[serde(skip)]
+    audio_outputs: Option<audio_output::Snapshot>,
     #[serde(default)]
     card: String,
     #[serde(default)]
@@ -485,7 +491,8 @@ impl Manifest {
     }
 
     fn source_kind(&self) -> Option<SourceKind> {
-        if !cfg!(windows) || self.runtime != "js" || self.permissions.len() != 1 {
+        if !cfg!(windows) || self.runtime != "js"
+            || self.permissions.keys().any(|key| key != SOURCE_PERMISSION && key != audio_output::PERMISSION) {
             return None;
         }
         match self.permissions.get(SOURCE_PERMISSION)?.as_str()? {
@@ -556,6 +563,10 @@ impl Manifest {
             return Err(fail("请核对插件 ID、作者、版本和 API 版本"));
         }
         capabilities::check(&m.runtime, &m.owner, &m.capabilities).map_err(|e| fail(&e))?;
+        if m.has_capability(audio_output::PERMISSION) != m.requests_audio_output()
+            || m.permissions.contains_key(audio_output::PERMISSION) && !m.requests_audio_output() {
+            return Err(fail("audio.output 能力必须同时声明 permissions.audio.output: true"));
+        }
         if m.navigation_icon.is_some() && (m.owner != "status" || !m.has_capability("status.page")) {
             return Err(fail("navigationIcon 只适用于声明了 status.page 的独立功能插件"));
         }
@@ -672,9 +683,10 @@ impl Manifest {
                 ));
             }
         } else if m.material.is_some()
-            || (!m.permissions.is_empty() && m.source_kind().is_none())
+            || m.permissions.keys().any(|key| key != SOURCE_PERMISSION && key != audio_output::PERMISSION)
+            || m.permissions.contains_key(SOURCE_PERMISSION) && m.source_kind().is_none()
         {
-            return Err(fail("脚本插件只能申请 source.read 一项权限，且不能带材质参数"));
+            return Err(fail("脚本插件只支持 source.read 和 audio.output 权限，且不能带材质参数"));
         }
         if m.settings.len() > 32
             || (!m.settings.is_empty() && !m.capabilities.iter().any(|c| c == "settings"))
@@ -982,6 +994,20 @@ impl Package {
         mock: Option<&devtools::MockInput>,
         logs: &mut Vec<String>,
     ) -> Result<(Output, String)> {
+        self.render_input_with_audio(values, storage, today, source, call, mock, logs, None)
+    }
+
+    fn render_input_with_audio(
+        &self,
+        values: &Values,
+        storage: &Value,
+        today: &str,
+        source: SourceInput,
+        call: Call,
+        mock: Option<&devtools::MockInput>,
+        logs: &mut Vec<String>,
+        audio: Option<audio_output::Snapshot>,
+    ) -> Result<(Output, String)> {
         let mut input = json!({"settings":values,"storage":storage,"today":today});
         let now = match mock.and_then(|mock| mock.now) {
             Some(millis) => chrono::DateTime::from_timestamp_millis(millis)
@@ -1016,12 +1042,23 @@ impl Package {
         }
         let invocation = call.prepare(&mut input);
         let mocked_ready = mock.and_then(|mock| mock.apply(&mut input));
+        let audio = audio.filter(|_| self.manifest.requests_audio_output());
+        if let Some(snapshot) = &audio {
+            input["audioOutputs"] = serde_json::to_value(snapshot)?;
+        }
+        if let Some(snapshot) = mock.and_then(|mock| mock.audio_outputs.as_ref()) {
+            if !self.manifest.requests_audio_output() || !snapshot.valid() {
+                return Err(fail("模拟 audioOutputs 需要有效设备数据及 audio.output 能力/权限声明"));
+            }
+            input["audioOutputs"] = serde_json::to_value(snapshot)?;
+        }
         let ready = !require_source || mocked_ready.unwrap_or(source_ready);
         let raw = devtools::run_script(
             self.source.as_bytes(), &self.manifest.entry, input.to_string(), invocation, logs,
         )?;
         let (output, storage) = script_settings::split_output(&raw)?;
         let mut output: Output = serde_json::from_value(output)?;
+        output.audio_outputs = audio;
         output.storage = storage;
         let surfaces = self.manifest.surfaces();
         let has = |surface| surfaces.contains(&surface);
@@ -1162,6 +1199,7 @@ pub struct LocalPlugins {
     live: Vec<Surface>,
     quota: BTreeMap<String, PluginQuota>,
     status: BTreeMap<String, std::result::Result<(u64, PluginStatus), StatusHealth>>,
+    audio_outputs: BTreeMap<String, audio_output::Snapshot>,
     interactions: InteractionState,
     calendar_day: String,
     next: BTreeMap<String, Instant>,
@@ -1206,6 +1244,7 @@ impl LocalPlugins {
             live: Vec::new(),
             quota: BTreeMap::new(),
             status: BTreeMap::new(),
+            audio_outputs: BTreeMap::new(),
             interactions: InteractionState::default(),
             calendar_day: String::new(),
             next: BTreeMap::new(),
@@ -1453,6 +1492,7 @@ impl LocalPlugins {
         Ok(())
     }
     fn forget_view(&mut self, id: &str) {
+        self.audio_outputs.remove(id);
         if let Some(job) = self.jobs.get(id) {
             job.cancelled.store(true, Ordering::Release);
         }
@@ -1489,6 +1529,7 @@ impl LocalPlugins {
             package: None,
             storage: Value::Null,
             material_granted: false,
+            audio_output_granted: false,
             source_grant: None,
             #[cfg(windows)]
             source_refresh_seconds: None,
@@ -1679,6 +1720,7 @@ impl LocalPlugins {
             r.package = None;
             r.enabled = false;
             r.material_granted = false;
+            r.audio_output_granted = false;
             r.source_grant = None;
             r.status_page_disabled = false;
             r.status_page_settings_hidden = false;
@@ -1809,7 +1851,13 @@ impl LocalPlugins {
                     Ok(Some(output))
                 });
             match result {
-                Ok(Some(Output { card, marker, quota, status, notice, next_refresh_at, pinned, .. })) => {
+                Ok(Some(Output { card, marker, quota, status, notice, next_refresh_at, pinned, audio_outputs, .. })) => {
+                    self.audio_outputs.remove(&id);
+                    if self.audio_output_permission_granted(&id) {
+                        if let Some(snapshot) = audio_outputs {
+                            self.audio_outputs.insert(id.clone(), snapshot);
+                        }
+                    }
                     self.interactions.forms.remove(&id);
                     #[cfg(windows)]
                     if let Some(notice) = notice {
@@ -1876,12 +1924,14 @@ impl LocalPlugins {
                     }
                 }
                 Ok(None) => {
+                    self.audio_outputs.remove(&id);
                     self.errors.remove(&id);
                     self.interactions.forms.remove(&id);
                     self.pinned.set_output(&id, None);
                     self.status.insert(id, Err(StatusHealth::Offline));
                 }
                 Err(e) => {
+                    self.audio_outputs.remove(&id);
                     self.cards.remove(&id);
                     self.markers.remove(&id);
                     self.quota.remove(&id);
@@ -1977,8 +2027,27 @@ impl LocalPlugins {
                 let status_offline = package.manifest.is_status_page()
                     && matches!(&source, SourceInput::Multiple(_))
                     && !source.ready();
+                let audio = if r.audio_output_authorized() {
+                    Some(match &call {
+                        Call::AudioOutput { token } => {
+                            // Revocation/disable cancels the queued job before any OS mutation.
+                            if worker_cancelled.load(Ordering::Acquire) {
+                                return Err("读取已取消".into());
+                            }
+                            audio_output::select(token)
+                        }
+                        _ => audio_output::read(),
+                    })
+                } else if matches!(&call, Call::AudioOutput { .. }) {
+                    return Err("音频输出权限未授权或已撤销".into());
+                } else {
+                    None
+                };
+                if worker_cancelled.load(Ordering::Acquire) {
+                    return Err("读取已取消".into());
+                }
                 let output = package
-                    .render_input_with(&r.values, &r.storage, &today, source, call, None, &mut logs);
+                    .render_input_with_audio(&r.values, &r.storage, &today, source, call, None, &mut logs, audio);
                 if worker_cancelled.load(Ordering::Acquire) {
                     return Err("读取已取消".into());
                 }

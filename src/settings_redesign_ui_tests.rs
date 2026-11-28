@@ -1,5 +1,56 @@
 use super::*;
 
+#[test]
+fn header_shortcuts_survive_restart_and_filter_duplicate_or_excess_keys() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    let dir = crate::model::config_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("settings.txt");
+    std::fs::write(&path, "show_clock=0\n").unwrap();
+    assert!(crate::model::Settings::load().header_shortcuts.is_empty());
+    let keys = r#"["unknown","plugin:","plugin:genghao.sound","music","music","clash","shelf","focus","health"]"#;
+    std::fs::write(&path, format!("header_shortcuts={keys}\n")).unwrap();
+    h.app.settings = crate::model::Settings::load();
+    assert_eq!(h.app.settings.header_shortcuts, ["plugin:genghao.sound", "music", "clash", "shelf", "focus"]);
+    let shelf = crate::app::SHELF_PAGE;
+    h.app.settings.visible_pages[shelf] = false;
+    assert_eq!(h.app.header_shortcut_page("shelf"), None);
+    assert!(h.app.header_shortcut_options().iter().all(|(key, _)| key != "shelf"));
+    h.app.settings.save();
+    h.app.settings = crate::model::Settings::load();
+    assert_eq!(h.app.settings.header_shortcuts[3], "shelf");
+    h.app.settings.visible_pages[shelf] = true;
+    assert_eq!(h.app.header_shortcut_page("shelf"), Some(shelf));
+}
+
+#[test]
+fn page_management_can_add_change_and_remove_header_shortcuts() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.settings_tab = crate::extras::SETTINGS_TAB_PAGES;
+    h.app.open_settings();
+    h.ctx.set_embed_viewports(false);
+    fn redraw(h: &mut H) { for _ in 0..8 { draw_page_management(h, vec![]); } }
+    fn click_label(h: &mut H, name: &str, popup: bool) {
+        let rect = {
+            let mut labels = page_management_text_rects(h, name).filter(|r| r.left() >= 180.0);
+            if popup { labels.last() } else { labels.next() }
+        }.unwrap_or_else(|| panic!("未找到按钮 {name}"));
+        click_page_management(h, rect.center());
+        redraw(h);
+    }
+    redraw(&mut h);
+    click_label(&mut h, "添加按钮", false);
+    click_label(&mut h, "音乐", true);
+    assert_eq!(crate::model::Settings::load().header_shortcuts, ["music"]);
+    click_label(&mut h, "音乐", false);
+    click_label(&mut h, "桌面架", true);
+    assert_eq!(crate::model::Settings::load().header_shortcuts, ["shelf"]);
+    click_label(&mut h, "移除", false);
+    assert!(crate::model::Settings::load().header_shortcuts.is_empty());
+}
+
 /// 旧版「新邮件提醒」关着的用户：升级后邮箱模块关闭，内部开关恢复为开，不会突然开始收信。
 #[test]
 fn merged_mail_switch_migrates_old_off_to_module_off(){
@@ -40,7 +91,7 @@ fn merged_switches_keep_enabled_users_unchanged(){
 #[test]
 fn merged_mail_switch_keeps_last_page_behavior(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.frame(vec![]);
-    h.app.settings.visible_pages=[false;11];h.app.settings.visible_pages[crate::app::MAIL_PAGE]=true;
+    h.app.settings.visible_pages=[false;13];h.app.settings.visible_pages[crate::app::MAIL_PAGE]=true;
     h.app.settings.mail_enabled=false;
     h.app.migrate_merged_switches();
     assert!(h.app.settings.visible_pages[crate::app::MAIL_PAGE]);
@@ -53,7 +104,7 @@ fn merged_mail_switch_keeps_last_page_behavior(){
 fn settings_old_tab_numbers_open_merged_pages(){
     use crate::extras::settings_tab_group_for_tests as group;
     assert_eq!(group(2),"专注与健康");assert_eq!(group(3),"专注与健康");
-    assert_eq!(group(4),"待办与置物");assert_eq!(group(5),"待办与置物");
+    assert_eq!(group(4),"待办与桌面架");assert_eq!(group(5),"待办与桌面架");
     assert_eq!(group(6),"消息提醒");assert_eq!(group(7),"邮箱");assert_eq!(group(8),"日程");
     assert_eq!(group(0),"通用");assert_eq!(group(13),"外观");assert_eq!(group(14),"位置");
     assert_eq!(group(10),"页面管理");assert_eq!(group(9),"关于");

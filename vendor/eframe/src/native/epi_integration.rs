@@ -209,6 +209,7 @@ impl EpiIntegration {
     ) -> Self {
         let frame = epi::Frame {
             root_window_offset: None,
+            root_paint_suspended: false,
             root_gl_front_ready: false,
             #[cfg(feature = "wgpu")]
             interactive_frame_start: None,

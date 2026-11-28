@@ -42,6 +42,7 @@ function refresh({ settings, today }) {
 | 专注事件 · 实验 | 声明 event，清单顶层写 "events":["focus.finished"]。专注计时完成时调用 event(input) | 启用插件后完成一轮专注 |
 | 一次性提醒 · Windows 实验 | 声明 notice，脚本返回 notice 对象 | 岛上的通知与未读，遵循系统内的通知和正文显示开关 |
 | 只读数据源 · Windows 测试版 | 清单通过 `permissions.source.read` 声明 `file`、`loopback` 或 `https`。宿主将已授权数据传给 `refresh` 的 `source` 输入。 | 「设置 → 插件 → 已安装 → 授权数据源」 |
+| 音频输出 · Windows 测试版 | 声明 `status.page`、`action`、`audio.output` 和 `permissions.audio.output:true`。授权后读取 `input.audioOutputs`，用户点击设备行时由宿主切换默认播放设备。 | 「设置 → 插件 → 已安装 → 管理音频输出权限」 |
 | 皮肤 · 测试版 | `runtime: "assets"`、`owner: "appearance"`、`appearance.skin`，入口 `theme.json` | 设置 → 外观 → 皮肤 |
 | 功能图标 · 测试版 | `runtime: "assets"`、`owner: "appearance"`、`appearance.icon`，入口 `icons.json` | 设置 → 外观 → 功能图标，替换设置侧栏及功能标题卡图标 |
 | 吉祥物表情 · 测试版 | `runtime: "assets"`、`owner: "appearance"`、`appearance.pet`，入口 `expressions.json` | 设置 → 外观 → 吉祥物表情，沿用原动作的触发时机与帧速 |
@@ -108,7 +109,23 @@ action 接收按钮 ID 和表单值，event 接收事件名和事件数据。两
 
 权限说明用户允许岛仔替这个插件做哪些事。安装前看作者、归属和权限摘要，首次启用确认具体用途，更新时新增的权限单独确认。撤权后岛仔停止取数并丢弃旧请求的结果。
 
-JS 卡片可用空权限，或申请一个本地只读数据源。材质插件首次启用时单独确认 `screen.backdrop` 权限，岛背后的像素只在本机用于材质绘制，着色器可采样底片纹理，像素不保存、不上传。
+JS 卡片可用空权限，或申请一个只读数据源；带状态页和交互能力的插件也可申请 `audio.output`。材质插件首次启用时单独确认 `screen.backdrop` 权限，岛背后的像素只在本机用于材质绘制，着色器可采样底片纹理，像素不保存、不上传。
+
+### 音频输出设备
+
+清单同时声明 `"capabilities":["status.page","action","audio.output"]` 和 `"permissions":{"audio.output":true}`。安装后首次启用会说明并请求授权：读取此电脑可用扬声器、耳机名称和默认输出；只有点击设备按钮时才切换 Windows 默认播放设备。不读取麦克风或录音，通信默认设备保持原样。授权可在已安装插件的菜单中撤销；卸载后重装需要重新授权。
+
+授权后，宿主在后台为每次刷新或点击读取真实快照并注入 `input.audioOutputs`。未授权、未声明该能力以及安装校验时没有此字段，脚本应显示授权提示。读取或切换失败包含 `error`；切换失败后重新枚举，只展示系统回读结果。没有设备时 `devices` 为空，不生成虚拟设备。
+
+```json
+{"audioOutputs":{"devices":[
+  {"id":"0123456789abcdef0123456789abcdef","name":"扬声器","isDefault":true}
+]}}
+```
+
+`id` 是宿主生成的 32 位小写十六进制不透明标识，脚本不能获得 Windows 原始设备路径。将 `"audio-"+device.id` 用作按钮的 `id`、列表项的 `action`，或可点击画布节点的 `hit.action`。使用画布需声明 `status.canvas`。宿主只接受当前页面版本的点击，并核对节点动作、音频输出授权和最近一次真实设备快照。点击后在同一后台队列先切换并回读，再调用 `refresh(input)` 更新画面。脚本应以回读的 `isDefault` 决定高亮哪台设备。
+
+离线测试可用 `--plugin-test plugin.json --input mock.json` 提供上述 `audioOutputs` 数据。模拟值只在已声明音频能力和权限的插件内生效，校验标识、唯一性和文字长度；它不会查询或控制真实设备，也不会产生宿主的点击授权快照。
 
 ### 只读数据源
 
@@ -411,7 +428,7 @@ version 是插件版本，api 是需要的接口主版本，dataVersion 是存�
 
 在「设置 → 插件 → 开发者工具」打开「监视文件变化」。保存本地安装的插件清单、入口或包内数据文件后，岛仔会自动重载并保留私有数据。脚本可调用 `console.log(...values)`，每次最多 20 行、每行 200 字。开发者工具保留最近 100 行，日志只在本次运行期间可见。
 
-运行 `daozai.exe --plugin-test plugin.json` 可试跑 JavaScript 插件的 `refresh`，查看返回值、运行耗时、报错位置及能力自检。追加 `--input mock.json` 传入可选的 `settings`、`storage`、`now`（Unix 毫秒）和 `sources`。只读 `input.source` 的插件可用 `{"sources":{"default":{"status":"ready","text":"模拟响应"}}}` 试跑。
+运行 `daozai.exe --plugin-test plugin.json` 可试跑 JavaScript 插件的 `refresh`，查看返回值、运行耗时、报错位置及能力自检。追加 `--input mock.json` 传入可选的 `settings`、`storage`、`now`（Unix 毫秒）、`sources` 和上述 `audioOutputs`。只读 `input.source` 的插件可用 `{"sources":{"default":{"status":"ready","text":"模拟响应"}}}` 试跑。
 
 先保留业务算法和测试，再把输入、展示结果和存储写成函数。喝水提醒原有设置限制为 5 至 180 分钟，可在清单的数字设置中声明范围，函数读取用户输入并返回展示内容。
 

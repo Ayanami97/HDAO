@@ -12,6 +12,13 @@ use eframe::egui;
 use std::collections::{BTreeSet, VecDeque};
 use url::{Host, Url};
 
+fn canvas_contains_hit(nodes: &[Node], wanted: &Hit) -> bool {
+    nodes.iter().any(|node| {
+        node.hit.as_ref() == Some(wanted)
+            || matches!(&node.kind, Kind::Group { group, .. } if canvas_contains_hit(group, wanted))
+    })
+}
+
 fn apply_multiline_draft(status: &mut PluginStatus, form: &Values) {
     for field in status.fields.iter_mut().filter(|field| field.multiline) {
         if let Some(value) = form.get(&field.key) {
@@ -54,12 +61,14 @@ pub(super) enum Call {
     Refresh,
     Action { id: String, form: Values },
     Event(FocusFinished),
+    /// 只能由宿主已授权页面的真实点击排队，脚本输出不能构造此调用。
+    AudioOutput { token: String },
 }
 
 impl Call {
     pub(super) fn prepare(self, input: &mut Value) -> &'static str {
         match self {
-            Self::Refresh => "JSON.stringify(refresh(__input))",
+            Self::Refresh | Self::AudioOutput { .. } => "JSON.stringify(refresh(__input))",
             Self::Action { id, form } => {
                 input["action"] = json!({ "id": id, "form": form });
                 "JSON.stringify(action(__input))"
@@ -424,7 +433,9 @@ impl LocalPlugins {
             }
             ClickTarget::Canvas(ref hit) => {
                 let package = self.records[id].package.as_ref().unwrap();
-                if status.canvas.is_none() || !package.manifest.has_capability("action") {
+                if !package.manifest.has_capability("action")
+                    || !status.canvas.as_ref().is_some_and(|canvas| canvas_contains_hit(&canvas.nodes, hit))
+                {
                     return false;
                 }
                 match hit {
@@ -449,6 +460,21 @@ impl LocalPlugins {
         let Some(action) = action.filter(|_| self.action_available(id)) else {
             return false;
         };
+        let audio_capability = self.records[id].package.as_ref().unwrap()
+            .manifest.has_capability("audio.output");
+        if let Some(token) = action.strip_prefix("audio-").filter(|_| audio_capability) {
+            // token 是此前交给这个页面的稳定端点标识，绝不把列表序号当作设备。
+            // 画布点击已匹配当前版本的节点；切换仍需校验该插件的设备快照与授权。
+            if !audio_output::valid_token(token)
+                || !self.audio_output_token_authorized(id, token)
+            {
+                return false;
+            }
+            let token = token.to_owned();
+            self.interactions.calls.entry(id.to_owned()).or_default()
+                .push_back(Call::AudioOutput { token });
+            return true;
+        }
         let action = action.to_owned();
         let values = self.interactions.forms.get(id);
         let form = status

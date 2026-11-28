@@ -262,6 +262,48 @@ impl Collection {
         if size == 0 {
             return false;
         }
+        // Some receivers use different IDs in each direction (AULA L5 Ultra:
+        // input 0A, output 0B). Their Windows parser initializes an output
+        // buffer with the input ID, so initialization alone is not a reliable
+        // membership test. The directional capabilities describe the real IDs.
+        let mut caps = HIDP_CAPS::default();
+        if unsafe { HidP_GetCaps(self.preparsed.0, &mut caps) } != HIDP_STATUS_SUCCESS {
+            return false;
+        }
+        let (mut values, mut buttons) = if kind == HidP_Input {
+            (caps.NumberInputValueCaps, caps.NumberInputButtonCaps)
+        } else if kind == HidP_Output {
+            (caps.NumberOutputValueCaps, caps.NumberOutputButtonCaps)
+        } else if kind == HidP_Feature {
+            (caps.NumberFeatureValueCaps, caps.NumberFeatureButtonCaps)
+        } else {
+            return false;
+        };
+        if values > 1024 || buttons > 1024 {
+            return false;
+        }
+        if values != 0 || buttons != 0 {
+            if values != 0 {
+                let mut fields = vec![HIDP_VALUE_CAPS::default(); usize::from(values)];
+                if unsafe { HidP_GetValueCaps(kind, fields.as_mut_ptr(), &mut values, self.preparsed.0) }
+                    == HIDP_STATUS_SUCCESS
+                    && fields.iter().take(usize::from(values)).any(|field| field.ReportID == id)
+                {
+                    return true;
+                }
+            }
+            if buttons != 0 {
+                let mut fields = vec![HIDP_BUTTON_CAPS::default(); usize::from(buttons)];
+                if unsafe { HidP_GetButtonCaps(kind, fields.as_mut_ptr(), &mut buttons, self.preparsed.0) }
+                    == HIDP_STATUS_SUCCESS
+                    && fields.iter().take(usize::from(buttons)).any(|field| field.ReportID == id)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+        // Preserve support for reports consisting entirely of constant fields.
         let mut report = vec![0; size];
         let status = unsafe { HidP_InitializeReportForID(kind, id, self.preparsed.0, &mut report) };
         status == HIDP_STATUS_SUCCESS
@@ -282,6 +324,13 @@ impl Collection {
             output_len: self.output_len,
             feature_len: self.feature_len,
         })
+    }
+
+    /// Passive vendor status listeners must not acquire write access.
+    pub(super) fn open_read_only(&self) -> Option<Handle> {
+        let file = open_path(&self.path, GENERIC_READ.0)?;
+        let event = unsafe { Owned::new(CreateEventW(None, true, false, PCWSTR::null()).ok()?) };
+        Some(Handle { file, event, input_len: self.input_len, output_len: 0, feature_len: 0 })
     }
 }
 

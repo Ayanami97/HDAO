@@ -625,6 +625,10 @@ pub struct Frame {
     /// 主窗口客户区左上角在固定绘制画布内的物理像素坐标。
     #[cfg(not(target_arch = "wasm32"))]
     pub root_window_offset: Option<[i32; 2]>,
+    /// The native root has an empty window region. Keep viewport events and texture updates
+    /// running, but skip rendering and presenting its idle frames.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub root_paint_suspended: bool,
     /// 根窗口上一帧已交换，并且当前更新可在原客户区读取该前缓冲。
     #[cfg(not(target_arch = "wasm32"))]
     pub root_gl_front_ready: bool,
@@ -689,6 +693,8 @@ impl Frame {
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             root_window_offset: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            root_paint_suspended: false,
             #[cfg(not(target_arch = "wasm32"))]
             root_gl_front_ready: false,
             #[cfg(all(feature = "wgpu", not(target_arch = "wasm32")))]

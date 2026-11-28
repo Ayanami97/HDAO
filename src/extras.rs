@@ -875,7 +875,7 @@ mod tests {
 
     #[test]
     fn settings_groups_keep_every_page_reachable() {
-        let groups = ["通用", "音乐", "专注与健康", "专注与健康", "待办与置物", "待办与置物", "消息提醒", "邮箱", "日程", "关于", "页面管理", "AI 额度", "天气", "外观", "位置", "系统性能", "无线设备"];
+        let groups = ["通用", "音乐", "专注与健康", "专注与健康", "待办与桌面架", "待办与桌面架", "消息提醒", "邮箱", "日程", "关于", "页面管理", "AI 额度", "天气", "外观", "位置", "系统性能", "无线设备"];
         for (tab, expected) in groups.iter().enumerate() {
             let matches: Vec<_> = SETTINGS_GROUPS.iter().filter(|(_,start,end,_)| (*start..=*end).contains(&tab)).collect();
             assert_eq!(matches.len(), 1, "页面 {tab} 必须且只能属于一个分组");
@@ -1432,6 +1432,8 @@ fn settings_page_icon(page:usize)->egui::ImageSource<'static>{
         CALENDAR_PAGE=>("calendar",include_bytes!("../assets/settings-icons/system/calendar.svg")),
         PERFORMANCE_PAGE=>("performance",include_bytes!("../assets/settings-icons/system/performance.svg")),
         BLUETOOTH_PAGE=>("wireless",include_bytes!("../assets/device-icons/bluetooth-linear.svg")),
+        MIHOME_PAGE=>("mihome",include_bytes!("../assets/settings-icons/system/mihome.svg")),
+        CLASH_PAGE=>("clash",include_bytes!("../assets/settings-icons/system/clash.svg")),
         _=>("weather",include_bytes!("../assets/settings-icons/system/weather.svg")),
     };
     egui::ImageSource::Bytes{uri:format!("bytes://settings-header-{name}.svg").into(),bytes:bytes.into()}
@@ -1454,131 +1456,34 @@ pub(crate) fn settings_label(ui:&mut egui::Ui,text:&str){
     ui.label(egui::RichText::new(text).size(11.5).color(settings_color(ctx,Color32::from_gray(185),Color32::from_gray(70))));
     ui.add_space(2.0);
 }
-const SUPPORT_RECENT_URI: &str = "support-recent-uri";
-const SUPPORT_WALL_URI: &str = "support-wall-uri";
-const BUNDLED_SUPPORTERS: usize = 108;
+const SUPPORT_CODES: [(&str, &[u8]); 2] = [
+    ("微信支付", include_bytes!("../assets/about-xiaohao-1.jpg")),
+    ("支付宝", include_bytes!("../assets/about-xiaohao-2.jpg")),
+];
 
-fn support_author(ui:&mut egui::Ui, supporters: &mut crate::supporters::State){
-    supporters.refresh(ui.ctx());
-    let snapshot = supporters.snapshot();
-    let wall_id = egui::Id::new("support-author-wall");
-    if ui.ctx().data(|data| data.get_temp::<bool>(wall_id).unwrap_or(false)) {
-        release_support_image(ui.ctx(), SUPPORT_RECENT_URI);
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("感谢墙").size(17.0).strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.link("← 返回").clicked() {
-                    ui.ctx().data_mut(|data| data.insert_temp(wall_id, false));
-                }
+fn support_author(ui: &mut egui::Ui) {
+    ui.columns(2, |columns| {
+        for (column, &(name, bytes)) in columns.iter_mut().zip(&SUPPORT_CODES) {
+            column.vertical_centered(|ui| {
+                let width = (ui.available_width() - 16.0).clamp(1.0, 180.0);
+                let ctx = ui.ctx();
+                let texture_id = egui::Id::new(("support-author-qr", name));
+                let texture = ctx.data(|data| data.get_temp::<egui::TextureHandle>(texture_id))
+                    .unwrap_or_else(|| {
+                        let texture = ctx.load_texture(name, support_code_image(bytes), egui::TextureOptions::LINEAR);
+                        ctx.data_mut(|data| data.insert_temp(texture_id, texture.clone()));
+                        texture
+                    });
+                let size = texture.size_vec2() * (width / texture.size_vec2().x);
+                egui::Frame::new().fill(Color32::WHITE).inner_margin(8.0).show(ui, |ui| {
+                    ui.add(egui::Image::new((texture.id(), size)).alt_text(name));
+                });
+                ui.label(name);
             });
-        });
-        ui.label(egui::RichText::new("按累计支持排序").size(11.0).weak());
-        ui.add_space(4.0);
-        let image = match snapshot {
-            Some(data) => egui::Image::from_bytes(format!("bytes://supporters/wall-{}.webp", data.version), data.wall.clone()),
-            None => egui::Image::new(egui::include_image!("../assets/support/wall.webp")),
-        }.fit_to_original_size(1.0).max_width(ui.available_width()).alt_text("岛仔感谢墙");
-        add_support_image(ui, image, SUPPORT_WALL_URI);
-        return;
-    }
-    release_support_image(ui.ctx(), SUPPORT_WALL_URI);
-    let id=egui::Id::new("support-author-open");
-    let open=ui.ctx().data(|data|data.get_temp::<bool>(id).unwrap_or(false));
-    if !open {release_support_codes(ui.ctx());}
-    let dark=ui.visuals().dark_mode;
-    ui.scope(|ui|{
-    if !open {
-    egui::Frame::new().fill(if dark{Color32::from_rgb(42,37,53)}else{Color32::from_rgb(239,233,250)})
-        .corner_radius(10.0).inner_margin(egui::Margin::symmetric(12,8)).show(ui,|ui|{
-            let image_width=120.0;
-            let text_width=(ui.available_width()-image_width-ui.spacing().item_spacing.x).max(0.0);
-            ui.horizontal(|ui|{
-                ui.allocate_ui_with_layout(egui::vec2(text_width,64.0),egui::Layout::top_down(egui::Align::Min).with_main_align(egui::Align::Center),|ui|{
-                    ui.set_max_width(text_width);
-                    ui.label(egui::RichText::new("请小唐喝杯咖啡").size(19.0).strong());
-                    ui.add(egui::Label::new("岛仔陪你认真生活，你的支持，陪小唐把它慢慢做好。").wrap());
-                });
-                ui.add(egui::Image::new(egui::include_image!("../assets/support/daozai-coffee.svg")).fit_to_exact_size(egui::vec2(image_width,62.5)));
-            });
-        });
-    } else {
-        ui.set_min_height(200.0);
-        let ctx=ui.ctx().clone();
-        // 只解码一次并裁出二维码区域，按实际显示像素缩小：原图解码后两张合计约 17MB，缩小后不到 1MB。
-        let pixels=((180.0*ctx.pixels_per_point()).ceil() as u32).clamp(180,600);
-        ui.columns(2,|columns|{
-            for (i,(name,bytes,crop,color)) in [
-                ("微信支付",include_bytes!("../assets/support/support-wechat-original.jpg").as_slice(),[330.0,370.0,600.0],Color32::from_rgb(5,160,80)),
-                ("支付宝",include_bytes!("../assets/support/support-alipay-original.jpg").as_slice(),[200.0,660.0,860.0],Color32::from_rgb(22,120,255)),
-            ].into_iter().enumerate(){
-                let texture_id=egui::Id::new(("support-author-qr",i));
-                let texture=ctx.data_mut(|data|data.get_temp::<egui::TextureHandle>(texture_id)).filter(|texture|texture.size()==[pixels as usize;2]).unwrap_or_else(||{
-                    let image=support_code_image(bytes,crop,pixels);
-                    let texture=ctx.load_texture(name,image,egui::TextureOptions::LINEAR);
-                    ctx.data_mut(|data|data.insert_temp(texture_id,texture.clone()));texture
-                });
-                let uv=egui::Rect::from_min_max(egui::pos2(0.0,0.0),egui::pos2(1.0,1.0));
-                columns[i].vertical_centered(|ui|{
-                    ui.label(egui::RichText::new(name).color(color).strong());
-                    let side=ui.available_width().min(156.0);
-                    ui.add(egui::Image::new((texture.id(),egui::vec2(side,side))).uv(uv));
-                    ui.label(egui::RichText::new(if i==0{"打开微信扫一扫"}else{"打开支付宝扫一扫"}).size(11.0));
-                });
-            }
-        });
-    }
-    });
-    let button=egui::Button::new(egui::RichText::new(if open{"返回"}else{"请喝咖啡 · 支持作者"}).color(Color32::from_rgb(33,27,51)))
-        .fill(Color32::from_rgb(182,163,245)).corner_radius(8.0);
-    if ui.add_sized([ui.available_width(),32.0],button).clicked(){
-        ui.ctx().data_mut(|data|data.insert_temp(id,!open));
-    }
-    ui.add_space(if open{4.0}else{7.0});
-    ui.label(egui::RichText::new("完全自愿 · 感谢每一份支持 · 不影响功能使用").size(11.0).color(ui.visuals().weak_text_color()));
-    if !open {
-        ui.add_space(4.0);
-        ui.separator();
-        let count = snapshot.map_or(BUNDLED_SUPPORTERS, |data| data.count);
-        ui.label(format!("已有 {count} 位朋友请岛仔喝过咖啡"));
-        ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new("最近支持").size(11.0).weak());
-            let image = match snapshot {
-                Some(data) => egui::Image::from_bytes(format!("bytes://supporters/recent-{}.webp", data.version), data.recent.clone()),
-                None => egui::Image::new(egui::include_image!("../assets/support/recent.webp")),
-            }.max_size(egui::vec2(190.0, 29.0)).alt_text("最近支持的朋友");
-            add_support_image(ui, image, SUPPORT_RECENT_URI);
-            if ui.link("查看感谢墙 →").clicked() {
-                ui.ctx().data_mut(|data| data.insert_temp(wall_id, true));
-            }
-        });
-    } else {
-        release_support_image(ui.ctx(), SUPPORT_RECENT_URI);
-    }
-}
-
-fn add_support_image(ui: &mut egui::Ui, image: egui::Image<'_>, key: &str) {
-    if let Some(uri) = image.uri() {
-        let previous = ui.ctx().data_mut(|data| {
-            let slot = data.get_temp_mut_or_default::<String>(egui::Id::new(key));
-            (slot.as_str() != uri).then(|| std::mem::replace(slot, uri.to_owned()))
-        });
-        if let Some(previous) = previous.filter(|old| !old.is_empty()) {
-            ui.ctx().forget_image(&previous);
         }
-    }
-    ui.add(image);
+    });
 }
 
-fn release_support_image(ctx: &egui::Context, key: &str) {
-    if let Some(uri) = ctx.data_mut(|data| data.remove_temp::<String>(egui::Id::new(key))) {
-        ctx.forget_image(&uri);
-    }
-}
-
-fn release_support_images(ctx: &egui::Context) {
-    let uris = ctx.data_mut(|data| [SUPPORT_RECENT_URI, SUPPORT_WALL_URI].map(|key| data.remove_temp::<String>(egui::Id::new(key))));
-    for uri in uris.into_iter().flatten() { ctx.forget_image(&uri); }
-}
 pub(crate) fn settings_control_row(ui:&mut egui::Ui,title:&str,label_width:f32,controls:impl FnOnce(&mut egui::Ui)->egui::Response)->egui::Response{
     ui.horizontal(|ui|{
         // 同一张卡片里的控件左缘对齐：标签列至少 SETTINGS_LABEL_W。
@@ -1669,12 +1574,12 @@ pub(crate) const SETTINGS_TAB_WIRELESS: usize = 16;
 pub(crate) const SETTINGS_TAB_PLUGINS: usize = 17;
 #[cfg(feature="sdk-js")]
 pub(crate) const SETTINGS_TAB_PLUGIN_DETAIL: usize = 18;
-/// 侧栏：一项就是一页，不再有页内子标签。专注与健康（2、3）、待办与置物（4、5）各合成一页；
+/// 侧栏：一项就是一页，不再有页内子标签。专注与健康（2、3）、待办与桌面架（4、5）各合成一页；
 /// 插件和关于固定在左下角，上方一条细线和功能页分开。
 /// 第四列是这一项之前的分组标题。
 const SETTINGS_GROUPS: [(&str,usize,usize,&str);15 + cfg!(feature="sdk-js") as usize] = [
     ("通用",0,0,"岛仔"), ("外观",SETTINGS_TAB_APPEARANCE,SETTINGS_TAB_APPEARANCE,""), ("位置",SETTINGS_TAB_POSITION,SETTINGS_TAB_POSITION,""), ("页面管理",SETTINGS_TAB_PAGES,SETTINGS_TAB_PAGES,""),
-    ("音乐",1,1,"功能"), ("专注与健康",2,3,""), ("待办与置物",4,5,""), ("消息提醒",6,6,""), ("邮箱",7,7,""), ("日程",8,8,""), ("AI 额度",11,11,""), ("天气",12,12,""), ("系统性能",15,15,""), ("无线设备",SETTINGS_TAB_WIRELESS,SETTINGS_TAB_WIRELESS,""),
+    ("音乐",1,1,"功能"), ("专注与健康",2,3,""), ("待办与桌面架",4,5,""), ("消息提醒",6,6,""), ("邮箱",7,7,""), ("日程",8,8,""), ("AI 额度",11,11,""), ("天气",12,12,""), ("系统性能",15,15,""), ("无线设备",SETTINGS_TAB_WIRELESS,SETTINGS_TAB_WIRELESS,""),
     #[cfg(feature="sdk-js")] ("插件",SETTINGS_TAB_PLUGINS,SETTINGS_TAB_PLUGINS,""),
     ("关于",9,9,""),
 ];
@@ -1734,6 +1639,57 @@ fn settings_sidebar_row(
 }
 
 impl App {
+    fn header_shortcut_settings(&mut self, ui: &mut egui::Ui) {
+        let choices = self.header_shortcut_options();
+        let pins = &mut self.settings.header_shortcuts;
+        let mut replacement = None;
+        let mut removal = None;
+        for (index, key) in pins.iter().enumerate() {
+            let current = choices.iter().find(|(candidate, _)| candidate == key);
+            let label = current.map(|(_, name)| name.clone()).unwrap_or_else(|| {
+                let name = crate::app::PAGE_SHORTCUT_KEYS.iter().position(|&builtin| builtin == key)
+                    .map(|page| crate::app::PAGE_NAMES[page])
+                    .unwrap_or_else(|| key.strip_prefix("plugin:").unwrap_or(key));
+                format!("{name}（未启用）")
+            });
+            ui.push_id(("header-shortcut", index), |ui| {
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("target").width(200.0).truncate().selected_text(label)
+                        .show_ui(ui, |ui| {
+                            for (candidate, name) in &choices {
+                                if candidate != key && pins.contains(candidate) { continue; }
+                                if ui.selectable_label(candidate == key, name).clicked() {
+                                    replacement = Some((index, candidate.clone()));
+                                }
+                            }
+                        });
+                    if ui.small_button("移除").clicked() { removal = Some(index); }
+                });
+            });
+        }
+        if let Some(index) = removal {
+            pins.remove(index);
+            ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+        } else if let Some((index, key)) = replacement {
+            pins[index] = key;
+            ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+        }
+
+        let can_add = pins.len() < crate::model::MAX_HEADER_SHORTCUTS && choices.iter().any(|(key, _)| !pins.contains(key));
+        ui.add_enabled_ui(can_add, |ui| {
+            ui.menu_button("添加按钮", |ui| {
+                for (key, name) in &choices {
+                    if !pins.contains(key) && ui.button(name).clicked() {
+                        pins.push(key.clone());
+                        ui.close_menu();
+                        ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+                        break;
+                    }
+                }
+            });
+        });
+    }
+
     fn settings_group_visible(&self,start:usize,end:usize)->bool{
         (start..=end).any(|tab|settings_tab_module(tab).is_none_or(|page|!self.settings.hidden_settings_pages[page]))
     }
@@ -1836,8 +1792,7 @@ impl App {
         if !self.module_on(crate::app::CALENDAR_PAGE) {self.calendar.form.open=false;}
         if !self.module_on(crate::app::QUOTA_PAGE)&&self.quota.connect_open {self.quota_close_connection();}
         if !self.settings_open{
-            if self.window_layout().close(){release_support_images(ctx);}
-            release_support_codes(ctx);
+            if self.window_layout().close(){release_support_codes(ctx);}
             self.weather_source.close();
         }
         self.updates.poll(ctx);
@@ -2005,7 +1960,7 @@ impl App {
                 ui.add_space(6.0);
                 // 合并页：健康（3）并入专注（2），置物（4→5）并入待办，旧序号仍能打开对应页面。
                 let tab=match self.settings_tab {3=>2,5=>4,t=>t};
-                if tab != 9 { release_support_images(ctx); }
+                if tab != 9 { release_support_codes(ctx); }
                 let scroll = egui::ScrollArea::vertical().auto_shrink([false,false]);
                 #[cfg(feature="sdk-js")]
                 let scroll = if let Some((id, _)) = plugin { scroll.id_salt(("settings-plugin-scroll", id)) }
@@ -2071,6 +2026,11 @@ impl App {
                     }
                     SETTINGS_TAB_PAGES=>{
                         ui.label(egui::RichText::new("选择需要的页面和状态组件。").size(12.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75))));
+                        settings_label(ui,"顶栏快捷按钮");
+                        settings_card(ui,|ui|{
+                            settings_hint(ui,"展开岛仔时一键跳转，最多可添加 5 个页面。");
+                            self.header_shortcut_settings(ui);
+                        });
                         // 岛上显示：收起时的常驻内容在这里统一排序和开关；岛上歌词属于音乐的显示方式，在音乐页设置。
                         settings_label(ui,"岛上显示");
                         settings_card(ui,|ui|{
@@ -2099,7 +2059,7 @@ impl App {
                             if self.plugins.page_shortcut_settings(ui,&mut self.settings.show_page_shortcuts,&mut self.settings.hide_page_arrows) {
                                 ui.separator();
                             }
-                            let descriptions=["播放控制与同步歌词","番茄钟与休息计时","喝水与久坐提醒","临时收纳文件位置","任务清单与到期提醒","邮件摘要与验证码","Agent 剩余额度和账号切换","月历、邮件邀请与工作日程","当地天气与七日预报","处理器、显卡、内存、网络与磁盘","蓝牙设备连接状态与多来源电量"];
+                            let descriptions=["播放控制与同步歌词","番茄钟与休息计时","喝水与久坐提醒","临时收纳文件位置","任务清单与到期提醒","邮件摘要与验证码","Agent 剩余额度和账号切换","月历、邮件邀请与工作日程","当地天气与七日预报","处理器、显卡、内存、网络与磁盘","蓝牙设备连接状态与多来源电量","米家扫码登录、房间设备、电量与开关","Clash 模式、代理组、节点与流量"];
                             settings_hint(ui,"拖动左侧手柄调整岛上顺序。关闭后暂停后台运行，保留已有数据。选择「关闭并隐藏」可从设置左栏收起入口，合并入口需隐藏组内所有功能。");
                             use crate::model::OrderedPage;
                             #[derive(Clone)]
@@ -2122,6 +2082,7 @@ impl App {
                             });
                             let mut movement=None;
                             let mut jump=None;
+                            let mut direct_page=None;
                             let row_w=ui.available_width();
                             for (row_index, &(index, page)) in rows.iter().enumerate() {
                                 if row_index > 0 {ui.separator();}
@@ -2142,7 +2103,10 @@ impl App {
                                             setting_row_text(ui,PAGE_NAMES[page],descriptions[page],text_w);
                                             ui.add_enabled_ui(can_disable,|ui|switch(ui,&mut visible));
                                             let change_hidden=page_visibility_action(ui,visible,hidden,can_disable);
-                                            if ui.add_sized([jump_w,26.0],egui::Button::new(egui::RichText::new("设置 ›").size(12.0)).frame(false)).on_hover_text(format!("打开「{}」设置",PAGE_NAMES[page])).clicked(){jump=Some(crate::app::PAGE_SETTINGS_TABS[page]);}
+                                            let inline_setup=matches!(page,crate::app::MIHOME_PAGE|crate::app::CLASH_PAGE);
+                                            if ui.add_sized([jump_w,26.0],egui::Button::new(egui::RichText::new(if inline_setup{"打开 ›"}else{"设置 ›"}).size(12.0)).frame(false)).on_hover_text(format!("打开「{}」{}",PAGE_NAMES[page],if inline_setup{"页面"}else{"设置"})).clicked(){
+                                                if inline_setup{direct_page=Some(page);}else{jump=Some(crate::app::PAGE_SETTINGS_TABS[page]);}
+                                            }
                                             if change_hidden {
                                                 self.set_page_settings_hidden(page,!hidden);
                                             } else if visible!=self.settings.visible_pages[page] {
@@ -2183,6 +2147,10 @@ impl App {
                                 }
                             }
                             if let Some(tab)=jump {self.settings_tab=tab;}
+                            if let Some(page)=direct_page {
+                                if page==crate::app::MIHOME_PAGE {self.open_mihome();}else{self.open_clash();}
+                                ctx.request_repaint_of(egui::ViewportId::ROOT);
+                            }
                             if let Some((from, to)) = movement.filter(|(from, to)| from != to) {
                                 if from < to { order[from..=to].rotate_left(1); }
                                 else { order[to..=from].rotate_right(1); }
@@ -2307,6 +2275,10 @@ impl App {
                                 settings_control_row_right(ui,"皮肤",|ui|{settings_segmented(ui,&mut self.settings.skin,&skins,64.0);});
                             }
                             settings_hint(ui,self.effective_skin().description());
+                            ui.separator();
+                            let old_motion=self.settings.wisland_motion;
+                            setting_row(ui,"wisland 动效","参考 wisland 的悬停形变与拖动回弹，由 Rust 原生实现",&mut self.settings.wisland_motion);
+                            if old_motion!=self.settings.wisland_motion {ctx.request_repaint_of(egui::ViewportId::ROOT);}
                             if self.effective_skin().is_glass() {
                                 let mut blur=self.settings.glass_blur;
                                 setting_row(ui,"背景模糊","需开启系统“透明效果”；关闭后改为烟熏半透明",&mut blur);
@@ -2498,7 +2470,13 @@ impl App {
                             settings_card(ui,|ui|{
                                 ui.label(egui::RichText::new(format!("当前 {} 项 · 移除条目不会删除原文件",self.shelf.items.len())).size(12.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75))));
                                 ui.separator();
-                                setting_row(ui,"记录剪贴板","在置物架的「剪贴板」里查看最近复制的文字，点一下再次复制",&mut self.settings.clipboard_history);
+                                settings_control_row_right(ui,"每排列数",|ui| {
+                                    settings_segmented(ui, &mut self.settings.shelf_columns,
+                                        &[(2,"2"),(3,"3"),(4,"4"),(5,"5"),(6,"6")], 33.0);
+                                });
+                                settings_hint(ui,"文件自动换行，桌面架随内容展开。放满后用滚轮查看更多。");
+                                ui.separator();
+                                setting_row(ui,"记录剪贴板","在桌面架的「剪贴板」里查看最近复制的文字，点一下再次复制",&mut self.settings.clipboard_history);
                                 settings_hint(ui,&format!("本机保存最近 {} 条；密码管理器标记为敏感的内容不会记录。",crate::clipboard::MAX_RECENT));
                                 if ui.button("打开剪贴板").clicked(){self.settings_open=false;self.shelf_tab=1;self.show_page(3);}
                             });
@@ -2992,6 +2970,10 @@ impl App {
                                 ui.vertical(|ui|self.updates.ui(ui));
                             });
                             ui.label(egui::RichText::new("桌面顶部的音乐、专注、提醒与日程小助手。").size(12.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75))));
+                            ui.horizontal(|ui| {
+                                ui.label("作者：小皓");
+                                ui.hyperlink_to("项目主页", env!("CARGO_PKG_REPOSITORY"));
+                            });
                             ui.horizontal_wrapped(|ui|{
                                 if ui.button("打开本地数据目录").clicked(){self.pending.push(Cmd::Open(crate::model::config_dir()));}
                                 if ui.button("收集诊断").clicked(){
@@ -3003,7 +2985,7 @@ impl App {
                             });
                         });
                         settings_label(ui,"支持作者");
-                        settings_card(ui,|ui|support_author(ui,&mut self.supporters));
+                        settings_card(ui,support_author);
                     }
                     }
                 });
@@ -3012,42 +2994,41 @@ impl App {
             if before!=format!("{:?}",self.settings){self.settings.save();}
             ctx.set_style(original_style);
         });
-        if !self.settings_open && self.window_layout().close(){release_support_images(ctx);}
+        if !self.settings_open && self.window_layout().close(){release_support_codes(ctx);}
         if self.settings_open&&self.module_on(crate::app::WEATHER_PAGE) {self.weather_tutorial_ui(ctx);}
         else {self.weather_source.close();}
     }
 }
 
-/// 收款码只在「支持作者」卡片展开时占用贴图；收起卡片或关闭设置窗口即释放。
-fn release_support_codes(ctx:&egui::Context){
-    ctx.data_mut(|data|for i in 0..2usize {data.remove::<egui::TextureHandle>(egui::Id::new(("support-author-qr",i)));});
+/// 关闭设置或离开关于页后释放两张收款码的贴图。
+fn release_support_codes(ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+        for (name, _) in SUPPORT_CODES {
+            data.remove::<egui::TextureHandle>(egui::Id::new(("support-author-qr", name)));
+        }
+    });
 }
 
-/// 从原图裁出二维码区域 `[x, y, 边长]` 并缩放到 `pixels` 见方。
-fn support_code_image(bytes:&[u8],crop:[f32;3],pixels:u32)->egui::ColorImage {
-    let image=image::load_from_memory(bytes).expect("内置收款码图片有效");
-    let side=(crop[2] as u32).min(image.width().saturating_sub(crop[0] as u32)).min(image.height().saturating_sub(crop[1] as u32));
-    let code=image.crop_imm(crop[0] as u32,crop[1] as u32,side,side).resize_exact(pixels,pixels,image::imageops::FilterType::Lanczos3).to_rgba8();
-    egui::ColorImage::from_rgba_unmultiplied([pixels as usize,pixels as usize],code.as_raw())
+fn support_code_image(bytes: &[u8]) -> egui::ColorImage {
+    let image = image::load_from_memory(bytes).expect("内置收款码图片有效");
+    let scaled = image.thumbnail(480, 480).to_rgba8();
+    egui::ColorImage::from_rgba_unmultiplied(
+        [scaled.width() as usize, scaled.height() as usize], scaled.as_raw(),
+    )
 }
 
 #[test]
-fn support_codes_are_cropped_small_and_released_when_hidden(){
-    for (bytes,crop) in [(include_bytes!("../assets/support/support-wechat-original.jpg").as_slice(),[330.0,370.0,600.0]),(include_bytes!("../assets/support/support-alipay-original.jpg").as_slice(),[200.0,660.0,860.0])] {
-        let image=support_code_image(bytes,crop,360);
-        assert_eq!(image.size,[360,360]);
-        assert!(image.pixels.len()*4<=600*1024,"每张收款码贴图应小于 0.6MB");
-        // 裁剪结果应是二维码本身：同时含有大量深色与浅色像素。
-        let dark=image.pixels.iter().filter(|p|p.r()<80).count() as f32/image.pixels.len() as f32;
-        assert!((0.2..0.8).contains(&dark),"裁剪区域不像二维码：深色占比 {dark}");
+fn about_support_codes_keep_the_original_aspect_and_release_textures() {
+    let ctx = egui::Context::default();
+    for (name, bytes) in SUPPORT_CODES {
+        let original = image::load_from_memory(bytes).unwrap();
+        let image = support_code_image(bytes);
+        let [w, h] = image.size;
+        assert!(w <= 480 && h <= 480 && w > 300 && h > 300);
+        assert!((w as f32 / h as f32 - original.width() as f32 / original.height() as f32).abs() < 0.004);
+        let texture = ctx.load_texture(name, image, egui::TextureOptions::LINEAR);
+        ctx.data_mut(|data| data.insert_temp(egui::Id::new(("support-author-qr", name)), texture));
     }
-    let ctx=egui::Context::default();
-    let _=ctx.run(Default::default(),|ctx|{
-        let texture=ctx.load_texture("qr",egui::ColorImage::new([4,4],Color32::WHITE),Default::default());
-        ctx.data_mut(|data|data.insert_temp(egui::Id::new(("support-author-qr",0usize)),texture));
-    });
-    assert_eq!(ctx.tex_manager().read().allocated().filter(|(_,meta)|meta.name=="qr").count(),1);
     release_support_codes(&ctx);
-    let _=ctx.run(Default::default(),|_|{});
-    assert_eq!(ctx.tex_manager().read().allocated().filter(|(_,meta)|meta.name=="qr").count(),0,"收起后应释放收款码贴图");
+    assert!(ctx.tex_manager().read().allocated().all(|(_, meta)| SUPPORT_CODES.iter().all(|(name, _)| meta.name != *name)));
 }

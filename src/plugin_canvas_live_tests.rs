@@ -142,7 +142,7 @@ fn plugin_canvas_live_demo_shows_rolling_digits_and_scrolls_inside_the_group() {
     }
     let (output, result) = frame(&ctx, &canvas, 1.0, 1, vec![], true);
     assert!(result.animating);
-    assert_eq!(result.repaint_after, Some(Duration::from_nanos(16_666_667)));
+    assert_eq!(result.repaint_after, Some(crate::anim::INTERACTION_FRAME_INTERVAL));
     consume(&output);
     let (output, result) = frame(&ctx, &canvas, 1.12, 1, vec![], true);
     assert!(result.animating);

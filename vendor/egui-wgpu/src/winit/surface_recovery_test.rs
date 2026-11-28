@@ -117,7 +117,9 @@ pub fn verify_dx12_surface_recovery() {
     draw(&mut painter, texture.id(), true);
     state.device.poll(wgpu::Maintain::Wait);
     let mut events = Vec::new();
-    painter.handle_screenshots(&mut events);
+    painter.handle_screenshots_for(ViewportId::from_hash_of("settings"), &mut events);
+    assert!(events.is_empty(), "设置窗口不能提前取走岛体画面");
+    painter.handle_screenshots_for(ViewportId::ROOT, &mut events);
     let image = events
         .into_iter()
         .find_map(|event| match event {

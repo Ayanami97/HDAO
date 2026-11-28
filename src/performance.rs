@@ -328,12 +328,21 @@ impl Drop for Worker {
 }
 
 impl Monitor {
+    /// 释放采样器及其 PDH 资源，保留休眠前已有的历史。
+    pub fn suspend(&mut self) {
+        #[cfg(windows)]
+        { self.worker = None; }
+    }
+
+    #[cfg(all(windows, test))]
+    pub(crate) fn sampling(&self) -> bool { self.worker.is_some() }
+
     /// `detail`：展开页正在显示，需要逐核、程序排行等较重的统计。
     pub fn tick(&mut self, enabled: bool, visible: bool, detail: bool, ctx: &egui::Context) {
         #[cfg(windows)]
         {
             if !enabled {
-                if self.worker.take().is_some() {
+                if self.worker.take().is_some() || !self.history.is_empty() {
                     self.latest = Reading::default();
                     self.history.clear();
                 }

@@ -461,7 +461,7 @@ fn management_buttons_jump_disable_and_confirm_uninstall() -> Result<()> {
     };
     click(&mut host, "启用");
     assert!(host.records["example.payday"].enabled);
-    click(&mut host, "设置 › 待办与置物 ›");
+    click(&mut host, "设置 › 待办与桌面架 ›");
     assert_eq!(host.focus.as_deref(), Some("example.payday"));
     click(&mut host, "停用");
     assert!(!host.records["example.payday"].enabled);
@@ -513,10 +513,10 @@ fn management_module_pause_and_plugin_switch_keep_their_own_choices() -> Result<
     let paused = frame(&ctx, vec![], |ui| {
         let _ = manage(&mut host, ui, false);
     });
-    assert!(has_text(&paused, "页面管理 › 待办与置物 ›"));
-    assert!(!has_text(&paused, "设置 › 待办与置物 ›"));
+    assert!(has_text(&paused, "页面管理 › 待办与桌面架 ›"));
+    assert!(!has_text(&paused, "设置 › 待办与桌面架 ›"));
     let mut jump = None;
-    click(&ctx, "页面管理 › 待办与置物 ›", |ui| {
+    click(&ctx, "页面管理 › 待办与桌面架 ›", |ui| {
         jump = manage(&mut host, ui, false).or(jump.take());
     });
     assert_eq!(jump, Some(SettingsNavigation::Tab(crate::extras::SETTINGS_TAB_PAGES)));
@@ -845,7 +845,7 @@ fn official_market_only_requests_uncached_data_or_explicit_refresh() -> Result<(
     click_button(&mut host, "已安装");
     click_button(&mut host, "去插件集市");
     click_button(&mut host, "本地测试");
-    click_button(&mut host, "官方");
+    click_button(&mut host, if option_env!("DAOZAI_TEST_BUILD").is_some() { "预览集市" } else { "官方" });
     click_button(&mut host, "发薪倒计时");
     let detail = egui::Id::new("plugin-market-details");
     assert_eq!(
@@ -1086,7 +1086,7 @@ fn market_channel_toolbar_keeps_categories_clickable_at_narrow_width() -> Result
     };
     let online = if option_env!("DAOZAI_TEST_BUILD").is_some() { "预览集市" } else { "官方" };
     let channel_bottom = bounds(online).bottom().max(bounds("本地测试").bottom());
-    for label in ["全部", "外观", "页面管理", "独立功能", "日程", "待办与置物", "AI 额度", "无线设备"] {
+    for label in ["全部", "外观", "页面管理", "独立功能", "日程", "待办与桌面架", "AI 额度", "无线设备"] {
         assert!(bounds(label).top() > channel_bottom, "{label} 与频道工具行重叠");
     }
 

@@ -26,6 +26,7 @@ use std::time::Duration;
 pub const PW: f32 = 419.0; // 展开面板宽
 pub const PH: f32 = 140.0; // 展开面板高
 const PAGE_SHORTCUT_ROW_H: f32 = 24.0;
+const HEADER_SHORTCUT_ROW_H: f32 = 26.0;
 pub const MUSIC_PAGE: usize = 0;
 pub const FOCUS_PAGE: usize = 1;
 pub const WATER_PAGE: usize = 2;
@@ -40,6 +41,8 @@ pub const CALENDAR_PAGE: usize = 7;
 pub const WEATHER_PAGE: usize = 8;
 pub const PERFORMANCE_PAGE: usize = 9;
 pub const BLUETOOTH_PAGE: usize = 10;
+pub const MIHOME_PAGE: usize = 11;
+pub const CLASH_PAGE: usize = 12;
 pub(crate) const WEATHER_H: f32 = 232.0;
 pub(crate) const CALENDAR_H: f32 = 216.0;
 pub const BAR_W: f32 = 163.0; // 收起药丸宽
@@ -55,7 +58,12 @@ pub const FLARE_H: f32 = 16.0; // 外翻收敛高度
 pub const RAD: f32 = 33.0; // 底部圆角
 pub const WIN_W: f32 = 640.0; // 窗口（透明画布）
 pub const CANVAS_W: f32 = WIN_W + 320.0; // 保留右侧通知及阴影的完整空间，原岛仍按 WIN_W 定位。
-pub const WIN_H: f32 = 378.0 + PAGE_SHORTCUT_ROW_H; // 性能页展开 360 高，再留出投影
+#[cfg(feature="sdk-js")]
+const MAX_PAGE_BODY_H: f32 = crate::plugin_status_ui::MAX_STATUS_HEIGHT;
+#[cfg(not(feature="sdk-js"))]
+const MAX_PAGE_BODY_H: f32 = crate::performance_ui::PAGE_H;
+// 透明宿主容纳最长页面、两个可选导航栏及原生阴影；可见轮廓仍取当前页面的实际尺寸。
+pub const WIN_H: f32 = MAX_PAGE_BODY_H + PAGE_SHORTCUT_ROW_H + HEADER_SHORTCUT_ROW_H + 18.0;
 /// 胶囊皮肤与屏幕顶边的间隙。
 pub const PILL_GAP: f32 = 6.0;
 
@@ -84,12 +92,12 @@ fn pill_shadow(painter:&egui::Painter,rect:Rect,radius:f32,strength:f32){
         painter.rect_filled(r,radius+grow*0.8,Color32::from_black_alpha((255.0*a*strength) as u8));
     }
 }
-pub(crate) const PAGE_NAMES: [&str; 11] = ["音乐", "专注", "健康", "置物架", "待办", "邮箱", "AI 额度", "日程", "天气", "系统性能", "无线设备"];
+pub(crate) const PAGE_NAMES: [&str; 13] = ["音乐", "专注", "健康", "桌面架", "待办", "邮箱", "AI 额度", "日程", "天气", "系统性能", "无线设备", "米家", "Clash"];
 pub(crate) const PAGE_SHORTCUT_KEYS: [&str; PAGE_NAMES.len()] = [
     "music", "focus", "health", "shelf", "tasks", "mail", "quota", "calendar", "weather",
-    "performance", "wireless",
+    "performance", "wireless", "mihome", "clash",
 ];
-pub(crate) const PAGE_SETTINGS_TABS: [usize; 11] = [1,2,3,5,4,7,11,8,12,15,crate::extras::SETTINGS_TAB_WIRELESS];
+pub(crate) const PAGE_SETTINGS_TABS: [usize; 13] = [1,2,3,5,4,7,11,8,12,15,crate::extras::SETTINGS_TAB_WIRELESS,crate::extras::SETTINGS_TAB_PAGES,crate::extras::SETTINGS_TAB_PAGES];
 
 // ---------- 动效参数 ----------
 /// 悬停意图缓冲：光标停留这么久才真正展开（期间药丸轻微胀大作为反馈），防误触。
@@ -198,6 +206,8 @@ pub enum NotificationSound { Silent, System, Health }
 /// 交给外壳执行的副作用。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
+    /// 米家网络与凭据操作交给后台服务。
+    MiHome(crate::mihome::Command),
     Media(Transport),
     Open(PathBuf),
     ViewMessenger(Unread),
@@ -489,6 +499,21 @@ pub struct FrameOut {
     pub interactive_transition: bool,
     pub repaint_after: std::time::Duration,
     pub cmds: Vec<Cmd>,
+}
+
+impl FrameOut {
+    fn sleeping(cmds: Vec<Cmd>) -> Self {
+        Self {
+            region: Rect::ZERO, hit: Rect::ZERO, glass: None, blur: false,
+            #[cfg(all(windows, feature = "sdk-material"))]
+            material_layer: None,
+            resident_clip: None, page_scroll_area: None, watch_outside_hover: false,
+            click_through: true, notice_hit: None, top_bar_notice: None, file_drop_zone: None,
+            expanded: false, editing: false, animating: false, geometry_transitioning: false,
+            page_transition: false, water_view_transition: false, interactive_transition: false,
+            repaint_after: std::time::Duration::from_secs(1), cmds,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -795,6 +820,8 @@ impl PinnedFrame {
 }
 
 pub struct App {
+    pub(crate) mihome: crate::mihome_ui::State,
+    pub(crate) clash: crate::clash_ui::State,
     #[cfg(windows)]
     pub(crate) wireless_enhancement: crate::bt::halo_component::Component,
     #[cfg(feature="sdk-js")]
@@ -851,6 +878,8 @@ pub struct App {
     seam_guide:f32,
     crossed_at:f64,
     drag_stretch: anim::Spring,
+    /// wisland 风格落位挤压：保留原生窗口边界，只改变安全范围内的宽高比。
+    drag_impact: anim::Spring,
     /// 拖动时是否吸在居中；进入吸附的时刻用于触发扫光和「咔嗒」。
     pub(crate) center_locked: bool,
     center_lock_at: f64,
@@ -872,7 +901,7 @@ pub struct App {
     page_scroll_area: Option<Rect>,
     page_dir: f32,
     page_t0: f64,
-    dots: [Spring; 11],
+    dots: [Spring; PAGE_NAMES.len()],
     wheel_delta: f32,
     pub(crate) content_scroll: Option<(egui::Id, f32)>,
     wheel_at: f64,
@@ -884,16 +913,15 @@ pub struct App {
     pub(crate) drag_a: f32,
     drag_saved: Option<usize>,
 
-    // 置物架
+    // 桌面架
     pub(crate) shelf_scroll: Spring,
     pub(crate) shelf_first: usize,
     pub(crate) shelf_menu_rect: Option<Rect>,
-    pub(crate) shelf_x: HashMap<PathBuf, Spring>,
     pub(crate) shelf_born: HashMap<PathBuf, f64>,
     pub(crate) icons: crate::icons::Cache,
     pub(crate) avoidance: crate::avoidance::Picker,
     pub(crate) confirm_clear: Option<f64>,
-    /// 置物架页的两个分栏：0 = 文件，1 = 剪贴板。
+    /// 桌面架页的两个分栏：0 = 文件，1 = 剪贴板。
     pub(crate) shelf_tab: usize,
     pub clipboard: crate::clipboard::Shared,
     pub(crate) clip_first: usize,
@@ -951,7 +979,7 @@ pub struct App {
     pub(crate) fluid_origin:Pos2,
     fluid_art:Option<egui::TextureId>,
     fluid_title:String,
-    screen:Option<Rect>,
+    pub(crate) screen:Option<Rect>,
     horizontal_width: f32,
     pub(crate) settings_focus_requested:bool,
     pub(crate) settings_tab:usize,
@@ -1034,7 +1062,6 @@ pub struct App {
     pub(crate) weather: crate::weather::State,
     pub(crate) weather_source: crate::weather_source_ui::State,
     pub(crate) updates: crate::updates::State,
-    pub(crate) supporters: crate::supporters::State,
     pub(crate) resident: bar::Motion,
     pub(crate) performance: crate::performance::Monitor,
     pub(crate) resident_power: (Option<u8>,bool),
@@ -1067,6 +1094,8 @@ impl App {
         let mut weather=crate::weather::State::load(&settings.weather_city,settings.weather_position.as_ref());
         if weather_source.displayed==crate::weather_source_ui::Provider::Qweather {weather.snapshot=weather_source.runtime.snapshot();}
         Self {
+            mihome: Default::default(),
+            clash: Default::default(),
             #[cfg(windows)]
             wireless_enhancement: crate::bt::halo_component::Component::load(model::config_dir().join("wireless-battery")),
             #[cfg(feature="sdk-js")]
@@ -1111,6 +1140,7 @@ impl App {
             seam_guide:0.0, crossed_at:f64::NEG_INFINITY,
             drag_lift: anim::Spring::new(0.0, LIFT_K.0, LIFT_K.1),
             drag_stretch: anim::Spring::new(0.0, 260.0, 0.6),
+            drag_impact: anim::Spring::new(0.0, crate::wisland_motion::SNAP.0, crate::wisland_motion::SNAP.1),
             center_locked: false,
             center_lock_at: -10.0,
             center_guide: 0.0,
@@ -1139,7 +1169,6 @@ impl App {
             shelf_scroll: Spring::new(0.0, 300.0, 0.9),
             shelf_first: 0,
             shelf_menu_rect: None,
-            shelf_x: HashMap::new(),
             shelf_born: HashMap::new(),
             icons: Default::default(), avoidance: Default::default(),
             confirm_clear: None,
@@ -1217,7 +1246,6 @@ impl App {
             weather,
             weather_source,
             updates: crate::updates::State::load(model::config_dir().join("update-check.json")),
-            supporters: crate::supporters::State::new(model::config_dir().join("supporters")),
             performance: Default::default(), resident: Default::default(), resident_power:(None,false),
         }
     }
@@ -1807,8 +1835,14 @@ impl App {
         self.notice=None;
         self.go(page,1.0);
         self.open=true; self.forced_open_until=self.t+4.0;
-        self.w.tune(OPEN_W.0,OPEN_W.1);self.h.tune(OPEN_H.0,OPEN_H.1);
-        self.w.target=PW;self.h.target=self.expanded_height();
+        self.tune_open_motion();
+        self.w.target=self.expanded_width();self.h.target=self.expanded_height();
+    }
+    pub(crate) fn keep_mihome_visible(&mut self) {
+        self.forced_open_until=self.t+120.0;
+    }
+    pub(crate) fn finish_mihome_login(&mut self) {
+        if self.page==MIHOME_PAGE {self.forced_open_until=self.forced_open_until.min(self.t+4.0);}
     }
     pub(crate) fn window_layout(&self)->std::sync::MutexGuard<'_,crate::settings_window::State>{
         self.settings_window.lock().unwrap_or_else(|e|e.into_inner())
@@ -1860,7 +1894,7 @@ impl App {
     }
     /// 收信线程是否应运行：邮箱模块开启且打开了「新邮件提醒」。
     pub fn mail_active(&self)->bool {self.module_on(MAIL_PAGE) && self.settings.mail_enabled}
-    /// 剪贴板监听是否应运行：置物架模块开启且打开了「记录剪贴板」。
+    /// 剪贴板监听是否应运行：桌面架模块开启且打开了「记录剪贴板」。
     pub fn clipboard_active(&self)->bool {self.module_on(SHELF_PAGE) && self.settings.clipboard_history}
     /// 额度查询是否应运行：AI 额度模块开启且打开了「开启 AI 额度」。
     pub fn quota_active(&self)->bool {self.module_on(QUOTA_PAGE) && self.quota.config.enabled}
@@ -1911,6 +1945,11 @@ impl App {
                     self.wireless_focus=None;
                     self.wireless_offset=0;
                 }
+                MIHOME_PAGE=>{
+                    self.mihome=Default::default();
+                    self.pending.retain(|cmd|!matches!(cmd,Cmd::MiHome(_)));
+                }
+                CLASH_PAGE=>self.clash=Default::default(),
                 _=>{}
             }
             self.clear_module_reminders(page);
@@ -1952,6 +1991,32 @@ impl App {
                 OrderedPage::Plugin(id) => status_pages.iter().position(|(source, _)| source == id)
                     .map(|index| PAGE_NAMES.len() + index),
             })
+    }
+
+    pub(crate) fn header_shortcut_page(&self, key: &str) -> Option<usize> {
+        if let Some(page) = PAGE_SHORTCUT_KEYS.iter().position(|&builtin| builtin == key) {
+            return self.settings.visible_pages[page].then_some(page);
+        }
+        #[cfg(feature="sdk-js")]
+        {
+            let id = key.strip_prefix("plugin:")?;
+            self.status_pages.iter().position(|(source, _)| source == id).map(|index| PAGE_NAMES.len() + index)
+        }
+        #[cfg(not(feature="sdk-js"))]
+        { None }
+    }
+
+    pub(crate) fn header_shortcut_options(&self) -> Vec<(String, String)> {
+        self.navigation_pages().filter_map(|page| {
+            let key = match PAGE_SHORTCUT_KEYS.get(page) {
+                Some(&key) => key.to_owned(),
+                #[cfg(feature="sdk-js")]
+                None => format!("plugin:{}", self.status_pages.get(page - PAGE_NAMES.len())?.0),
+                #[cfg(not(feature="sdk-js"))]
+                None => return None,
+            };
+            Some((key, self.navigation_page_name(page).to_owned()))
+        }).collect()
     }
 
     fn navigation_page_name(&self, page: usize) -> &str {
@@ -2041,7 +2106,7 @@ impl App {
         crate::oled_shift::should_move(self.open, self.position_drag.is_some() || self.drag_glide.is_some(), self.is_editing())
             && self.hover_since.is_none() && !self.drag_hot
             && self.w.settled(PW) && self.h.settled(self.expanded_height())
-            && self.drag_lift.settled(1.0) && self.drag_stretch.settled(1.0)
+            && self.drag_lift.settled(1.0) && self.drag_stretch.settled(1.0) && self.drag_impact.settled(1.0)
             && ctx.input(|i|!i.pointer.any_down() && !i.pointer.any_pressed() && i.raw.hovered_files.is_empty())
     }
 
@@ -2051,6 +2116,7 @@ impl App {
     }
 
     pub fn is_editing(&self) -> bool {
+        if self.page==CLASH_PAGE && self.clash.focused {return true;}
         #[cfg(feature="sdk-js")]
         if self.plugin_form_focused { return true; }
         self.adding || self.editing.is_some() || self.todo_choosing || self.task_dialog.is_some() || self.calendar.draft.is_some() || self.settings_editing
@@ -2065,6 +2131,7 @@ impl App {
     /// 带过渡地切到某页。`dir` > 0 表示内容从右侧进入。
     pub(crate) fn go(&mut self, page: usize, dir: f32) {
         if page == self.page || !self.module_on(page) { return; }
+        if self.page==MIHOME_PAGE {self.finish_mihome_login();}
         if self.drag_departing {
             self.drag_departing=false;
             self.drag_saved=None;
@@ -2264,7 +2331,7 @@ impl App {
     pub fn progress(&self) -> f32 {
         let (bw, bh) = self.base_size();
         // 左右停靠时面板沿水平方向从边缘滑出，用宽度衡量展开程度。
-        if self.side() {return (self.w.pos - bw) / (PW - bw).max(1.0);}
+        if self.side() {return (self.w.pos - bw) / (self.expanded_width() - bw).max(1.0);}
         (self.h.pos - bh) / (self.page_height.pos - bh).max(1.0)
     }
 
@@ -2285,10 +2352,48 @@ impl App {
             && self.navigation_pages().nth(1).is_some()
     }
 
+    fn header_shortcut_pages(&self) -> impl Iterator<Item = usize> + '_ {
+        self.settings.header_shortcuts.iter()
+            .filter_map(|key| self.header_shortcut_page(key))
+            .take(model::MAX_HEADER_SHORTCUTS)
+    }
+
+    fn header_shortcut_height(&self) -> f32 {
+        if self.settings.header_shortcuts.is_empty() || self.calendar.draft.is_some() || self.task_dialog.is_some() {
+            return 0.0;
+        }
+        #[cfg(windows)]
+        if self.plugin_notice_detail_open() { return 0.0; }
+        if self.header_shortcut_pages().next().is_some() { HEADER_SHORTCUT_ROW_H } else { 0.0 }
+    }
+
+    fn header_shortcut_inset(&self, progress: f32) -> f32 {
+        self.header_shortcut_height() * smoothstep(0.50, 0.95, progress)
+    }
+
+    pub(crate) fn shelf_grid(&self) -> crate::pages::ShelfGrid {
+        let side = self.side();
+        let (width, height) = if side {
+            (crate::side_dock::SIDE_W, crate::side_dock::SIDE_H)
+        } else {
+            (self.horizontal_width, WIN_H)
+        };
+        let max_width = self.screen.map_or(width, |s| width.min(s.width())) - 32.0;
+        let max_height = self.screen.map_or(height, |s| height.min(s.height())) - PAGE_SHORTCUT_ROW_H - self.header_shortcut_height() - 24.0;
+        crate::pages::ShelfGrid::new(self.shelf.items.len(), self.settings.shelf_columns, max_width, max_height, side)
+    }
+
+    pub(crate) fn expanded_width(&self) -> f32 {
+        #[cfg(windows)]
+        if self.plugin_notice_detail_open() { return PW; }
+        if self.page == SHELF_PAGE && self.shelf_tab == 0 { self.shelf_grid().width } else { PW }
+    }
+
     pub(crate) fn expanded_height(&self)->f32 {
         #[cfg(windows)]
         if self.plugin_notice_detail_open() { return crate::plugin_notice_ui::DETAIL_HEIGHT; }
-        self.page_content_height() + if self.page_shortcuts_enabled() { PAGE_SHORTCUT_ROW_H } else { 0.0 }
+        self.page_content_height() + self.header_shortcut_height()
+            + if self.page_shortcuts_enabled() { PAGE_SHORTCUT_ROW_H } else { 0.0 }
     }
 
     fn page_content_height(&self)->f32 {
@@ -2307,7 +2412,8 @@ impl App {
             }
             if self.page==TODO_PAGE && self.plugins.has_card(){return PH+46.0;}
         }
-        if self.page==PERFORMANCE_PAGE {crate::performance_ui::PAGE_H}else if self.page==BLUETOOTH_PAGE {194.0}else if self.page==CALENDAR_PAGE {CALENDAR_H}else if self.page==WEATHER_PAGE {WEATHER_H}else if self.page==6{176.0}else if self.page==5&&self.mail.open_uid.is_some(){236.0}else{PH}
+        if self.page == SHELF_PAGE && self.shelf_tab == 0 { return self.shelf_grid().height(); }
+        if self.page==PERFORMANCE_PAGE {crate::performance_ui::PAGE_H}else if self.page==MIHOME_PAGE {crate::mihome_ui::PAGE_H}else if self.page==CLASH_PAGE {crate::clash_ui::PAGE_H}else if self.page==BLUETOOTH_PAGE {194.0}else if self.page==CALENDAR_PAGE {CALENDAR_H}else if self.page==WEATHER_PAGE {WEATHER_H}else if self.page==6{176.0}else if self.page==5&&self.mail.open_uid.is_some(){236.0}else{PH}
     }
 
     // ---------------------------------------------------------------
@@ -2315,11 +2421,6 @@ impl App {
     // ---------------------------------------------------------------
     pub fn frame(&mut self, ui: &mut egui::Ui, win: Rect, env: &Env) -> FrameOut {
         let ctx = ui.ctx().clone();
-        #[cfg(feature="sdk-js")]
-        {
-            self.pet.expressions.set_sheets(self.plugins.appearance_pet());
-            self.plugins.sync_canvas_fonts(&ctx);
-        }
         #[cfg(all(windows, feature = "sdk-material"))]
         {
             self.material_appearance = if env.material_active { env.material_appearance } else { Default::default() };
@@ -2331,9 +2432,24 @@ impl App {
         let elapsed = self.last_t.map(|at| (env.t - at).max(0.0) as f32).unwrap_or(0.0);
         self.last_t = Some(env.t);
         self.t = env.t;
+        // Alt+Tab 的前台事件可能先锁住悬停，再报告全屏窗口已离开。
+        // 返回桌面后，让停在胶囊上的鼠标也能从一次新的悬停开始。
+        if self.fullscreen_hidden && !env.fullscreen_hidden {
+            self.hover_lock=false;
+            self.hover_since=None;
+            self.leave_since=None;
+            self.hover_open_area=None;
+        }
         self.fullscreen_hidden=env.fullscreen_hidden;
-        self.quota_tick();
-        self.weather_tick();
+        if !env.fullscreen_hidden {
+            #[cfg(feature="sdk-js")]
+            {
+                self.pet.expressions.set_sheets(self.plugins.appearance_pet());
+                self.plugins.sync_canvas_fonts(&ctx);
+            }
+            self.quota_tick();
+            self.weather_tick();
+        }
         self.current_hour=env.hour();
         self.system_idle=env.idle_seconds;
         self.dt = dt;
@@ -2366,6 +2482,29 @@ impl App {
         let mut cmds = Vec::new();
 
         self.tick(env, dt, elapsed);
+        if env.fullscreen_hidden {
+            self.performance.suspend();
+            self.update_mail_code_alerts(env);
+            self.tick_alerts();
+            #[cfg(windows)]
+            self.tick_plugin_notices(&ctx, env);
+            #[cfg(feature="sdk-js")]
+            crate::plugin_status_ui::clear_sensitive_reveal(&ctx);
+            self.hover_since=None;
+            self.leave_since=None;
+            self.hover_open_area=None;
+            self.page_scroll_area=None;
+            self.forced_open_until=0.0;
+            if !self.hold_open && !self.is_editing() {
+                self.open=false;
+                self.reveal=0.0;
+                let (width,height)=self.base_size();
+                self.w.snap(width);
+                self.h.snap(height);
+            }
+            // 计时和到期通知仍按真实时间推进；没有可见界面时不排版、不绘制、不启动逐帧重绘。
+            return FrameOut::sleeping(std::mem::take(&mut self.pending));
+        }
         #[cfg(feature="sdk-js")]
         if self.plugins.watch_files_enabled() { ctx.request_repaint_after(std::time::Duration::from_millis(200)); }
         self.sync_device(env);
@@ -2498,20 +2637,22 @@ impl App {
         let hit = if side {self.side_hit_rect(win,p_prev,self.page_height.pos).translate(offset)} else {orient(self.hit_rect(cx, top, p_prev))};
         let page_before=self.page;
         let previous_menu=self.shelf_menu_rect.take();
-        let inside = env.cursor.is_some_and(|c| hit.contains(c) || previous_menu.is_some_and(|r|r.contains(c)));
+        // Windows 仍会报告覆盖在游戏或锁屏上的全局鼠标位置；只有可见的岛体接受悬停。
+        let hover_cursor = env.cursor.filter(|_| !env.fullscreen_hidden && !env.screen_locked);
+        let inside = hover_cursor.is_some_and(|c| hit.contains(c) || previous_menu.is_some_and(|r|r.contains(c)));
         let can_keep_hover = !env.fullscreen_hidden && !env.screen_locked && self.position_drag.is_none();
         if !can_keep_hover || !self.open && !self.hover_lock {
             self.hover_open_area = None;
         }
-        let cursor_from_center = env.cursor.map(|c| c - win.center().to_vec2());
+        let cursor_from_center = hover_cursor.map(|c| c - win.center().to_vec2());
         let opening_area_hovered = self.hover_open_area.zip(cursor_from_center)
             .is_some_and(|(area, cursor)| area.contains(cursor));
         self.page_scroll_area=self.page_scroll_area.filter(|area|self.open && !self.hover_lock
-            && !env.fullscreen_hidden && !env.screen_locked && env.cursor.is_some_and(|c|area.contains(c))
+            && hover_cursor.is_some_and(|c|area.contains(c))
             && !ctx.input(|i|i.pointer.any_pressed() || i.key_pressed(egui::Key::Escape)));
         let page_hover=inside || self.page_scroll_area.is_some();
         // 展开时，穿过面板到通知图标之间的空隙也算悬停；按钮仍只在图标本身响应点击。
-        let on_notice=env.cursor.is_some_and(|c|badge.into_iter().chain(notice).any(|mut r|{
+        let on_notice=hover_cursor.is_some_and(|c|badge.into_iter().chain(notice).any(|mut r|{
             if self.open {
                 r.extend_with_x(hit.x_range().clamp(r.center().x));
                 if !side {r.extend_with_y(hit.top());}
@@ -2551,7 +2692,7 @@ impl App {
                 self.wheel_delta=0.0;
                 self.navigate_page(right);
             } else if scroll!=0.0 {
-                let cursor=env.cursor.unwrap()-(self.content_origin(win)+offset).to_vec2();
+                let cursor=env.cursor.unwrap()-(self.content_origin(win)+offset+Vec2::Y*self.header_shortcut_inset(p_prev)).to_vec2();
                 let mail_reading=inside && self.page==5 && self.mail.open_uid.is_some();
                 let mail_list=self.page==5 && !self.mail.accounts.is_empty() && self.mail.open_uid.is_none() && self.mail_list_bounds().contains(cursor);
                 let music_volume=self.page==0 && (Rect::from_min_max(Pos2::new(354.0,106.0),Pos2::new(380.0,130.0)).contains(cursor)
@@ -2582,14 +2723,15 @@ impl App {
                         let performance_max=if performance_list {self.performance_list_max()}else{0};
                         let clipboard_tab=self.page==3 && self.shelf_tab==1;
                         let clipboard_body=clipboard_tab && Rect::from_min_max(Pos2::new(42.0,31.0),Pos2::new(377.0,124.0)).contains(cursor);
+                        let shelf_grid = self.shelf_grid();
                         let list=match self.page {
                             CALENDAR_PAGE=>self.calendar_scroll(cursor,env),
                             4 if Rect::from_min_max(Pos2::new(196.0,31.0),Pos2::new(377.0,124.0)).contains(cursor)
                                 =>Some((&mut self.todo_first,self.todos.items.len().saturating_sub(3))),
                             3 if clipboard_body
                                 =>Some((&mut self.clip_first,self.clipboard.lock().items.len().saturating_sub(crate::pages::CLIP_ROWS))),
-                            3 if !clipboard_tab && Rect::from_min_max(Pos2::new(36.0,28.0),Pos2::new(383.0,128.0)).contains(cursor)
-                                =>Some((&mut self.shelf_first,self.shelf.items.len().saturating_sub(5))),
+                            3 if !clipboard_tab && shelf_grid.body().contains(cursor)
+                                =>Some((&mut self.shelf_first,shelf_grid.max_first_row())),
                             PERFORMANCE_PAGE if performance_list && performance_max>0
                                 =>Some((&mut self.performance.list_first,performance_max)),
                             _=>None,
@@ -2734,6 +2876,8 @@ impl App {
         self.reveal = reveal;
         let mut origin = self.content_origin(win)+offset;
         if bottom {origin.y=panel.top();}
+        let header_inset = self.header_shortcut_inset(pc);
+        origin.y += header_inset;
         let clip = panel.intersect(win);
         let base = Card::new(ui, origin, clip);
         self.cursor_local = env.cursor.map(|p| base.to_local(p));
@@ -2845,7 +2989,7 @@ impl App {
             let toast_origin=if side {
                 let center=if dock==model::Dock::Left {panel.center().x.max(win.left()+90.0)} else {panel.center().x.min(win.right()-90.0)};
                 Pos2::new(center-PW/2.0,panel.top())
-            } else {origin};
+            } else {origin - Vec2::Y * header_inset};
             self.toast_layer(&Card::new(ui,toast_origin,win),if bottom {-36.0}else{h+8.0})
         }else{None};
         if !plugin_notice_detail && (self.adding||self.editing.is_some()) && reveal > 0.9 && self.page == 4 && self.page_e() > 0.25 {
@@ -2861,7 +3005,7 @@ impl App {
             // 侧边：面板从边缘滑出，区域包含肩部（沿边缘上下）与外侧阴影，并一直延伸到屏幕边缘。
             let r=if p > 0.02 || self.open {
                 let height=self.expanded_height().max(self.h.pos)*1.08+FLARE*2.0+24.0;
-                self.island_rect(win,PW+20.0,height).union(panel.expand(20.0))
+                self.island_rect(win,self.expanded_width()+20.0,height).union(panel.expand(20.0))
             } else {
                 let (bw,bh)=self.base_size();
                 self.island_rect(win,bw*SWELL.1+14.0,bh*SWELL.0+FLARE+16.0).union(panel.expand(12.0))
@@ -2871,7 +3015,7 @@ impl App {
             let height=self.expanded_height().max(self.h.pos)*1.08+16.0;
             // 常驻条比展开面板宽时（比如开了综合监测），展开开头和收起末尾岛还比面板宽；
             // 窗口区域按当前岛宽取大，否则两侧会被系统按面板宽度直接切掉。
-            Rect::from_center_size(Pos2::new(cx, top + height/2.0), Vec2::new(PW.max(self.w.pos) + FLARE * 2.0 + 56.0, height))
+            Rect::from_center_size(Pos2::new(cx, top + height/2.0), Vec2::new(self.expanded_width().max(self.w.pos) + FLARE * 2.0 + 56.0, height))
         } else {
             let (bw, bh) = self.base_size();
             Rect::from_center_size(Pos2::new(cx, top + (bh * SWELL.1 + 12.0) / 2.0), Vec2::new(bw * SWELL.0 + 24.0, bh * SWELL.1 + 12.0))
@@ -2930,12 +3074,14 @@ impl App {
         let resizing=!self.w.settled(PW) || !self.h.settled(self.expanded_height());
         let shelf_scrolling=self.open && self.page==3 && self.shelf_tab==0 && !self.shelf.items.is_empty()
             && (self.shelf_scroll.target!=self.shelf_first as f32 || !self.shelf_scroll.settled(1.0)
-                || self.shelf_x.values().any(|s|!s.settled(68.0)));
+                || !self.shelf_born.is_empty());
         let pet_fading=self.pet_a>0.001 && self.pet_a<0.999;
         let resident_moving=!self.resident.settled();
         let closing_tail=!self.open && (resident_moving || (!minimal_pill && pet_fading));
-        let interactive_transition=closing_tail || (self.hold_slot>0.0 && self.hold_slot<1.0) || resizing || page_transition || scrolling || shelf_scrolling || water_view_transition;
-        let transitioning = interactive_transition || self.position_drag.is_some() || self.drag_glide.is_some() || !self.drag_lift.settled(1.0) || !self.drag_stretch.settled(1.0)
+        let drag_moving=self.position_drag.is_some() || self.drag_glide.is_some()
+            || !self.drag_lift.settled(1.0) || !self.drag_stretch.settled(1.0) || !self.drag_impact.settled(1.0);
+        let interactive_transition=drag_moving || closing_tail || (self.hold_slot>0.0 && self.hold_slot<1.0) || resizing || page_transition || scrolling || shelf_scrolling || water_view_transition;
+        let transitioning = interactive_transition
             || self.center_guide>0.002 || self.center_lock_a>0.002 || self.t-self.center_lock_at<CENTER_SWEEP
             || self.page_e() < 0.7
             || self.dots.iter().any(|d| !d.settled(16.0))
@@ -2971,9 +3117,16 @@ impl App {
         #[cfg(not(feature="sdk-js"))]
         let (pinned_repaint, pinned_animating, pinned_animation_ended) = (None,false,false);
         let animating=transitioning || ambient || canvas_animating || pinned_animating || pet_visible && self.pet.state!=PetState::Sleeping;
-        // 交互形变保持 60 帧，媒体 30 帧；小表情 20 帧，睡眠 10 帧，静态界面每秒核对提醒。
-        let repaint_after=std::time::Duration::from_secs_f64(if transitioning{1.0/60.0}else if ambient{1.0/30.0}else if pet_visible{if self.pet.state==PetState::Sleeping{0.1}else{0.05}}else{1.0})
-            .min(canvas_repaint.unwrap_or(std::time::Duration::MAX))
+        let base_interval = if transitioning {
+            anim::INTERACTION_FRAME_INTERVAL
+        } else if ambient {
+            std::time::Duration::from_secs_f64(1.0 / 30.0)
+        } else if pet_visible {
+            std::time::Duration::from_millis(if self.pet.state == PetState::Sleeping { 100 } else { 50 })
+        } else {
+            std::time::Duration::from_secs(1)
+        };
+        let repaint_after=base_interval.min(canvas_repaint.unwrap_or(std::time::Duration::MAX))
             .min(pinned_repaint.unwrap_or(std::time::Duration::MAX));
         cmds.append(&mut self.pending);
         let next_hit=if side {self.side_hit_rect(win,self.progress(),self.page_height.pos).translate(offset)} else {orient(self.hit_rect(cx,top,self.progress()))};
@@ -3001,8 +3154,7 @@ impl App {
         }
         let geometry_transitioning = resizing
             || !self.notice_width.settled(1.0) || !self.resident.settled()
-            || !self.drag_lift.settled(1.0) || !self.drag_stretch.settled(1.0)
-            || self.position_drag.is_some() || self.drag_glide.is_some() || self.drag_hot
+            || drag_moving || self.drag_hot
             || self.hover_since.is_some() && !self.open || self.leave_since.is_some() || page_transition;
         FrameOut {
             geometry_transitioning,
@@ -3018,7 +3170,12 @@ impl App {
             click_through: minimal_strip && !self.open && self.position_drag.is_none(),
             notice_hit:notice_shape.into_iter().chain(notice_details).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
             top_bar_notice:top_bar_notice.into_iter().chain(notice_details.map(|r|r.intersect(ui.max_rect()))).filter(|r|r.is_positive()).reduce(|a,b|a.union(b)).map(rel),
-            file_drop_zone:self.settings.visible_pages[3].then(||rel(if side {self.island_rect(win,PW,self.expanded_height()).translate(offset)} else {orient(Rect::from_min_size(Pos2::new(cx-PW/2.0,top),Vec2::new(PW,96.0)))})),
+            file_drop_zone:self.settings.visible_pages[SHELF_PAGE].then(|| {
+                let width = self.expanded_width();
+                let height = if self.open && self.page == SHELF_PAGE && self.shelf_tab == 0 { self.expanded_height() } else { 96.0 };
+                rel(if side { self.island_rect(win,width,self.expanded_height()).translate(offset) }
+                    else { orient(Rect::from_min_size(Pos2::new(cx-width/2.0,top),Vec2::new(width,height))) })
+            }),
             expanded: self.open,
             editing: self.is_editing(),
             animating,
@@ -3046,7 +3203,8 @@ impl App {
         } else if self.notice.is_some()&&!self.compact_notices()&&!self.open {
             let (w,h)=self.base_size();Rect::from_min_size(Pos2::new(cx-(w+8.0)/2.0,top),Vec2::new(w+8.0,h+6.0))
         } else if p > 0.04 || self.open {
-            Rect::from_min_size(Pos2::new(cx - PW / 2.0 - 4.0, top), Vec2::new(PW + 8.0, self.expanded_height() + 2.0))
+            let width=self.expanded_width();
+            Rect::from_min_size(Pos2::new(cx - width / 2.0 - 4.0, top), Vec2::new(width + 8.0, self.expanded_height() + 2.0))
         } else {
             let (bw,bh)=self.base_size();
             let (hit_w,hit_h)=(self.w.pos.min(bw),bh+4.0);
@@ -3140,7 +3298,7 @@ impl App {
         let appear=self.messenger_appear();
         if appear>0.02 {
             // 展开：贴在面板外侧、顶端对齐的竖向胶囊；顶部停靠和左停靠在右边，右停靠在左边。
-            let full=self.island_rect(win,PW,self.page_height.pos);
+            let full=self.island_rect(win,self.expanded_width(),self.page_height.pos);
             // 顶部停靠时面板贴着屏幕上沿，胶囊往下让一点，圆顶不会被屏幕边切掉。
             let inset=self.unread_top_inset();
             let height=self.unread_capsule_height(full.height()-inset);
@@ -3263,8 +3421,8 @@ impl App {
     pub(crate) fn reveal_unread(&mut self){
         self.notice=None;
         self.open=true; self.forced_open_until=self.t+4.0;
-        self.w.tune(OPEN_W.0,OPEN_W.1);self.h.tune(OPEN_H.0,OPEN_H.1);
-        self.w.target=PW;self.h.target=self.expanded_height();
+        self.tune_open_motion();
+        self.w.target=self.expanded_width();self.h.target=self.expanded_height();
     }
     fn notice_rect(&self,panel:Rect)->Option<Rect>{
         if !self.compact_notices(){return None;}
@@ -3300,6 +3458,18 @@ impl App {
             if let Some(scale) = crate::material::control_scale(&_response.ctx, _response.id) { return scale; }
         }
         1.0 + 0.14 * press
+    }
+
+    pub(crate) fn wisland_style(&self)->bool {self.settings.wisland_motion}
+
+    fn tune_open_motion(&mut self) {
+        let (width,height)=if self.wisland_style(){(crate::wisland_motion::EXPAND,crate::wisland_motion::EXPAND)}else{(OPEN_W,OPEN_H)};
+        self.w.tune(width.0,width.1);self.h.tune(height.0,height.1);
+    }
+
+    fn tune_closed_motion(&mut self) {
+        let close=if self.wisland_style(){crate::wisland_motion::COLLAPSE}else{CLOSE};
+        self.w.tune(close.0,close.1);self.h.tune(close.0,close.1);
     }
 
     #[cfg(all(windows, feature = "sdk-material"))]
@@ -3396,7 +3566,11 @@ impl App {
             let radius=radius.min(rect.height().min(rect.width())*0.5);
             painter.rect_filled(rect,radius,self.glass_fill());
             if skin.is_glass() && rect.height()>=10.0 {
-                painter.rect_stroke(rect,radius,egui::Stroke::new(1.0_f32,self.glass_rim()),egui::StrokeKind::Inside);
+                if self.wisland_style() {
+                    crate::wisland_motion::paint_glass_edge(painter,rect,radius,skin==model::Skin::GlassLight);
+                } else {
+                    painter.rect_stroke(rect,radius,egui::Stroke::new(1.0_f32,self.glass_rim()),egui::StrokeKind::Inside);
+                }
             }
             return;
         }
@@ -3450,6 +3624,8 @@ impl App {
 
     fn update_position_drag(&mut self,ctx:&egui::Context,env:&Env,dt:f32) {
         let limit=model::ISLAND_OFFSET_MAX as f32;
+        let wisland=self.wisland_style();
+        let follow=if wisland{crate::wisland_motion::FOLLOW}else{GLIDE_FOLLOW};
         let mut seam_strength=0.0;
         if let Some(mut drag)=self.position_drag.take() {
             let current_id=&self.settings.display_id;
@@ -3460,6 +3636,7 @@ impl App {
                 (self.settings.dock,self.settings.island_offset)=drag.original;
                 self.drag_glide=None;
                 self.drag_stretch.target=0.0;
+                self.drag_impact.snap(0.0);
                 self.hover_lock=true;
                 self.center_locked=false;
                 self.center_guide=0.0;
@@ -3520,12 +3697,13 @@ impl App {
                 if centered && !self.center_locked {
                     self.center_lock_at=self.t;
                     self.drag_lift.vel-=2.8;
+                    if wisland {self.drag_impact.vel=8.0;}
                 }
                 self.center_locked=centered;
                 let original=Some(drag.original.1 as f32).filter(|_|self.dock()==drag.original.0 && self.settings.display_id==drag.original_display);
                 let target=if centered {0.0}else{original.filter(|p|(raw-p).abs()<=DRAG_MAGNET).unwrap_or(raw)};
                 self.settings.island_offset=target.round() as i32;
-                let glide=self.drag_glide.get_or_insert_with(||anim::Spring::new(drag.offset,GLIDE_FOLLOW.0,GLIDE_FOLLOW.1));
+                let glide=self.drag_glide.get_or_insert_with(||anim::Spring::new(drag.offset,follow.0,follow.1));
                 glide.target=target;
                 if switch {
                     // 换边时画布横竖互换，位置和外形直接到位，避免从旧边缘滑过去。
@@ -3534,16 +3712,19 @@ impl App {
                     let (bw,bh)=self.base_size();
                     self.w.snap(bw);self.h.snap(bh);
                     self.drag_stretch.snap(0.0);
+                    if wisland {self.drag_impact.vel=12.0;}
                 }
                 if travel>0.0 {speed=self.drag_glide.map_or(0.0,|g|g.vel.abs()/limit*travel);}
             }
-            self.drag_stretch.target=(speed/STRETCH_SPEED).min(1.0)*STRETCH_MAX;
+            self.drag_stretch.target=if wisland{crate::wisland_motion::stretch(speed)}else{(speed/STRETCH_SPEED).min(1.0)*STRETCH_MAX};
             if !env.primary_down.unwrap_or_else(||ctx.input(|i|i.pointer.primary_down())) {
                 self.position_drag=None;
                 self.hover_lock=true;
                 self.drag_stretch.target=0.0;
+                if wisland {self.drag_impact.vel=self.drag_impact.vel.max(6.0);}
                 if let Some(glide)=&mut self.drag_glide {
-                    glide.tune(GLIDE_SETTLE.0,GLIDE_SETTLE.1);
+                    let settle=if wisland{crate::wisland_motion::SNAP}else{GLIDE_SETTLE};
+                    glide.tune(settle.0,settle.1);
                     glide.target=self.settings.island_offset as f32;
                 }
                 if self.settings.display_id!=drag.original_display || (self.dock(),self.settings.island_offset)!=drag.original {self.settings.save();}
@@ -3555,6 +3736,7 @@ impl App {
         self.drag_lift.target=if self.position_drag.is_some() {1.0}else{0.0};
         self.drag_lift.step(dt);
         self.drag_stretch.step(dt);
+        if wisland {self.drag_impact.step(dt);}else{self.drag_impact.snap(0.0);}
         if let Some(glide)=&mut self.drag_glide {
             glide.step(dt);
             if self.position_drag.is_none() && glide.settled(limit) {self.drag_glide=None;}
@@ -3661,9 +3843,10 @@ impl App {
     /// 拿起与速度拉伸带来的外形缩放：(宽, 高)。
     fn drag_scale(&self)->(f32,f32) {
         let lift=self.drag_lift.pos.max(0.0);let stretch=self.drag_stretch.pos.max(0.0);
-        let along=1.0+LIFT_SCALE.0*lift+stretch;
+        let impact=if self.wisland_style(){crate::wisland_motion::impact_scale(self.drag_impact.pos)}else{(1.0,1.0)};
+        let along=(1.0+LIFT_SCALE.0*lift+stretch)*impact.0;
         let arrival=1.0-smoothstep(0.0,0.12,(self.t-self.crossed_at) as f32);
-        let across=(1.0+LIFT_SCALE.1*lift-stretch*0.5)*(1.0-0.22*arrival);
+        let across=(1.0+LIFT_SCALE.1*lift-stretch*0.5)*(1.0-0.22*arrival)*impact.1;
         if self.side() {(across,along)}else{(along,across)}
     }
 
@@ -3671,7 +3854,8 @@ impl App {
         let offset=self.settings.island_offset;
         let original_monitor=crate::display_layout::selected(&self.displays,&self.settings.display_id).map(|d|d.id.clone());
         self.position_drag=Some(PositionDrag{original_display:self.settings.display_id.clone(),original_monitor,start:start-screen.min,offset:offset as f32,original:(self.dock(),offset)});
-        let mut glide=anim::Spring::new(offset as f32,GLIDE_FOLLOW.0,GLIDE_FOLLOW.1);
+        let follow=if self.wisland_style(){crate::wisland_motion::FOLLOW}else{GLIDE_FOLLOW};
+        let mut glide=anim::Spring::new(offset as f32,follow.0,follow.1);
         if let Some(g)=self.drag_glide {glide.pos=g.pos;glide.vel=g.vel;}
         self.drag_glide=Some(glide);
         // 本来就在中间：直接显示已居中，不重复扫光。
@@ -3691,19 +3875,17 @@ impl App {
             self.leave_since=None;
             self.forced_open_until=0.0;
             self.music_volume_open=false;
-            self.w.tune(CLOSE.0, CLOSE.1);
-            self.h.tune(CLOSE.0, CLOSE.1);
+            self.tune_closed_motion();
             self.w.target=bw;
             self.h.target=bh;
         } else if want {
             self.leave_since = None;
             let since = *self.hover_since.get_or_insert(t);
-            let intent=if self.effective_minimal() {MINIMAL_HOVER_INTENT}else{HOVER_INTENT};
+            let intent=if self.effective_minimal() {MINIMAL_HOVER_INTENT}else if self.wisland_style(){crate::wisland_motion::HOVER_SECONDS}else{HOVER_INTENT};
             if !self.open && (self.drag_hot || t - since >= intent) {
                 self.open = true;
-                self.w.tune(OPEN_W.0, OPEN_W.1);
-                self.h.tune(OPEN_H.0, OPEN_H.1);
-                self.w.target = PW;
+                self.tune_open_motion();
+                self.w.target = self.expanded_width();
                 self.h.target = self.expanded_height();
                 if self.drag_hot {
                     // 拖入不等缓冲，直接给一点初速度，30 ms 内就能看到形变
@@ -3722,34 +3904,36 @@ impl App {
             self.hover_since = None;
             if self.open {
                 let since = *self.leave_since.get_or_insert(t);
-                if t - since >= LEAVE_DELAY {
+                let delay=if self.wisland_style(){crate::wisland_motion::LEAVE_SECONDS}else{LEAVE_DELAY};
+                if t - since >= delay {
                     self.open = false;
                     self.music_volume_open=false;
                     self.leave_since = None;
-                    self.w.tune(CLOSE.0, CLOSE.1);
-                    self.h.tune(CLOSE.0, CLOSE.1);
+                    self.tune_closed_motion();
                     self.w.target = bw;
                     self.h.target = bh;
                     self.cancel_edit();
                     self.confirm_clear = None;
                 }
             } else {
-                self.w.tune(CLOSE.0, CLOSE.1);
-                self.h.tune(CLOSE.0, CLOSE.1);
+                self.tune_closed_motion();
                 self.w.target = bw;
                 self.h.target = bh;
             }
         }
         let _ = inside;
         self.page_height.target=self.expanded_height();
-        if self.open {self.h.target=self.page_height.target;}
+        let page_tuning=if self.wisland_style(){crate::wisland_motion::EXPAND}else{OPEN_H};
+        self.page_height.tune(page_tuning.0,page_tuning.1);
+        if self.open {self.h.target=self.page_height.target;self.w.target=self.expanded_width();}
         self.page_height.step(dt);
         let (prev_w,prev_h)=(self.w.pos,self.h.pos);
         self.w.step(dt);
         self.h.step(dt);
         // 常驻条比展开面板还宽时（比如开了综合监测），展开是「由宽变窄」。宽高各走各的弹簧会出现又宽又高的空黑框。
         // 这时宽度不再单独弹，直接跟着高度的进度走：同一个动作里一边往下长一边收窄，收起时反过来，和短岛一样一气呵成。
-        if !self.side() && self.position_drag.is_none() && bw > PW + 1.0 {
+        let panel_width = self.expanded_width();
+        if !self.side() && self.position_drag.is_none() && bw > panel_width + 1.0 {
             let full = self.expanded_height();
             // 从悬停微胀的形态起步；收起时回到微胀高度就交还给弹簧，悬停微胀照旧。
             let start = bh * SWELL.1;
@@ -3757,10 +3941,17 @@ impl App {
             if self.open || self.h.pos > start + 0.5 {
                 let k = ((self.h.pos - start) / (full - start).max(1.0)).clamp(0.0, 1.0);
                 let ease = 1.0 - (1.0 - k) * (1.0 - k);
-                self.w.pos = lerp(from, PW, ease);
+                self.w.pos = lerp(from, panel_width, ease);
                 self.w.vel = 0.0;
-                self.w.target = if self.open {PW} else {bw};
+                self.w.target = if self.open {panel_width} else {bw};
             }
+        }
+        // wisland 的展开回弹在首次越过目标后守住内容尺寸；保留过冲，
+        // 不让下一次回落切掉页面上的按钮。原有动效关闭此选项时不受影响。
+        if self.open && self.wisland_style() {
+            let full=self.expanded_height();
+            if prev_w>=panel_width && self.w.pos<panel_width {self.w.snap(panel_width);}
+            if prev_h>=full && self.h.pos<full {self.h.snap(full);}
         }
         // 仅在从外侧越过目标时收住，扩展提示条时不强制跳到目标宽度。
         if !self.open {
@@ -4003,7 +4194,7 @@ impl App {
     // 面板主体：页标题 + 页面（带切页过渡）+ 翻页箭头 + 页码豆
     // ---------------------------------------------------------------
     fn shows_hold_open(&self)->bool {
-        self.hold_open || self.page==SHELF_PAGE && self.calendar.draft.is_none() && self.task_dialog.is_none()
+        self.hold_open || matches!(self.page,SHELF_PAGE|MIHOME_PAGE) && self.calendar.draft.is_none() && self.task_dialog.is_none()
     }
 
     pub(crate) fn header_music_shift(&self)->f32 {
@@ -4036,6 +4227,7 @@ impl App {
     }
 
     fn panel_body(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) -> bool {
+        self.draw_header_shortcuts(c);
         let settings_card=if self.side() {c.edge_control(380.0,4.0,28.0,28.0)} else {Some(c.clone())};
         if let Some(c)=settings_card {
             let settings=c.hit(380.0,4.0,28.0,28.0,"page-settings").on_hover_text(format!("打开{}设置窗口",self.navigation_page_name(self.page)));
@@ -4112,7 +4304,7 @@ impl App {
             1 => ("番茄", "专注", theme::RED_TOP),
             // 健康页的标题由页面自己画（「健康提醒」+ 喝水/久坐分段切换）。
             2 => return,
-            // 置物架的标题就是「置物架 | 剪贴板」分栏，由页面自己画。
+            // 桌面架的标题就是「桌面架 | 剪贴板」分栏，由页面自己画。
             3 => return,
             4 => ("待办", "清单", theme::GREEN),
             5 => ("邮箱", "", theme::CYAN),
@@ -4123,12 +4315,88 @@ impl App {
             // 详情页的标题带返回箭头，由页面自己画。
             BLUETOOTH_PAGE if self.wireless_focus.is_some() && self.wireless_devices.len()>1 => return,
             BLUETOOTH_PAGE => ("无线", "设备", theme::CYAN),
+            MIHOME_PAGE => ("米家", "设备", theme::GREEN),
+            CLASH_PAGE => ("Clash", "", theme::CYAN),
             _ => ("岛仔", "设置", theme::WHITE),
         };
         let wa = c.text(15.0, base, a, size::TITLE, W::Bold, theme::WHITE, H::Left);
         if !b.is_empty() {
             c.text(15.0 + wa + 1.5, base, b, size::TITLE, W::Bold, col, H::Left);
         }
+    }
+
+    fn draw_navigation_icon(&self, c: &Card, page: usize, x: f32, y: f32, ink: Color32) {
+        if page < PAGE_NAMES.len() {
+            paint::page_shortcut_icon(c, page, x, y, ink);
+            return;
+        }
+        #[cfg(feature="sdk-js")]
+        if let Some(icon) = self.status_pages.get(page - PAGE_NAMES.len()).and_then(|(id, _)| self.plugins.navigation_icon(id)) {
+            crate::plugin_canvas_ui::draw_navigation_icon(&c.painter, c.rect(x-9.0, y-9.0, 18.0, 18.0), icon.commands(), ink);
+            return;
+        }
+        for (dx, top) in [(-5.0, 1.0), (0.0, -4.0), (5.0, -1.0)] {
+            c.seg((x+dx, y+4.0), (x+dx, y+top), 1.7, ink);
+        }
+    }
+
+    fn draw_header_shortcuts(&mut self, c: &Card) {
+        const GAP: f32 = 5.0;
+        const FONT: f32 = 11.0;
+        let mut buttons = [("", 0, 0.0); model::MAX_HEADER_SHORTCUTS];
+        let mut count = 0;
+        for (button, (key, page)) in buttons.iter_mut().zip(self.settings.header_shortcuts.iter().filter_map(|key|
+            self.header_shortcut_page(key).map(|page| (key.as_str(), page)))) {
+            let width = 31.0 + c.text_w(self.navigation_page_name(page), FONT, W::Semibold);
+            *button = (key, page, width);
+            count += 1;
+        }
+        if count == 0 { return; }
+        let gaps = GAP * (count - 1) as f32;
+        let available = PW - 32.0 - gaps;
+        let mut widths = buttons.map(|(_, _, width)| width);
+        widths[..count].sort_by(f32::total_cmp);
+        // 短标题先按原宽分配，剩下的空间由较长标题平分。
+        let mut remaining = available;
+        let mut cap = available;
+        for (i, &width) in widths[..count].iter().enumerate() {
+            cap = remaining / (count - i) as f32;
+            if width >= cap { break; }
+            remaining -= width;
+        }
+        let total = widths[..count].iter().map(|width| width.min(cap)).sum::<f32>() + gaps;
+        let mut x = (PW - total) / 2.0;
+        let y = -HEADER_SHORTCUT_ROW_H + 4.0;
+        let mut target = None;
+        for (slot, &(key, page, natural_width)) in buttons[..count].iter().enumerate() {
+            let width = natural_width.min(cap);
+            if let Some(button) = c.edge_control(x, y, width, 20.0) {
+                let name = self.navigation_page_name(page);
+                let r = button.hit(x, y, width, 20.0, ("header-shortcut", key))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                let label = button.fit(name, FONT, W::Semibold, width - 29.0);
+                let r = if label != name { r.on_hover_text(name) } else { r };
+                // 交互绑定页面键；反复更换插件时，动画始终复用这五个位置。
+                let motion = egui::Id::new(("header-shortcut-slot", slot));
+                let ctx = button.ui.ctx();
+                let hover = ctx.animate_bool_with_time(motion.with("hover"), button.live && r.hovered(), 0.14);
+                let press = ctx.animate_bool_with_time(motion.with("press"), button.live && r.is_pointer_button_down_on(), 0.07);
+                let button = button.scaled(x + width / 2.0, y + 10.0, 1.0 - 0.04 * press);
+                let selected = page == self.page;
+                if self.glassy() {
+                    paint::glass_chip(&button, x, y, width, 20.0, 10.0, if selected {0.65} else {0.12 + 0.48 * hover});
+                } else {
+                    let alpha = if selected {38.0} else {16.0 + 18.0 * hover};
+                    button.fill(x, y, width, 20.0, 10.0, Color32::from_white_alpha(alpha as u8));
+                }
+                let ink = if selected {theme::WHITE} else {paint::mix(Color32::from_gray(208), theme::WHITE, hover)};
+                self.draw_navigation_icon(&button, page, x + 12.0, y + 10.0, ink);
+                button.text(x + 22.0, y + 14.0, &label, FONT, W::Semibold, ink, H::Left);
+                if r.clicked() { target = Some(page); }
+            }
+            x += width + GAP;
+        }
+        if let Some(page) = target { self.show_page(page); }
     }
 
     fn nav(&mut self, c: &Card) {
@@ -4141,9 +4409,10 @@ impl App {
             let arrow_y=match self.dock() {
                 model::Dock::Top=>anchor_y,
                 model::Dock::Bottom=>c.to_local(c.painter.clip_rect().center_bottom()).y-(PH-anchor_y),
-                model::Dock::Left|model::Dock::Right=>anchor_y+(self.page_height.pos-PH)/2.0,
+                model::Dock::Left|model::Dock::Right=>anchor_y+(self.page_height.pos-self.header_shortcut_height()-PH)/2.0,
             };
-            for (x, direction, id) in [(21.0,-1.0,"nav-l"),(398.0,1.0,"nav-r")] {
+            let extra = (self.expanded_width() - PW) / 2.0;
+            for (x, direction, id) in [(21.0-extra,-1.0,"nav-l"),(398.0+extra,1.0,"nav-r")] {
                 let arrow_card=if self.side() {c.edge_control(x-13.0,arrow_y-13.0,26.0,26.0)} else {Some(c.clone())};
                 let Some(arrow_card)=arrow_card else {continue};
                 let button=arrow_card.hit(x-13.0,arrow_y-13.0,26.0,26.0,id);
@@ -4168,19 +4437,23 @@ impl App {
         let start=current.saturating_sub(max_slots/2).min(all_pages.len().saturating_sub(max_slots));
         let pages=&all_pages[start..(start+max_slots).min(all_pages.len())];
         let dot_width=|page:usize|self.dots.get(page).map_or(if page==self.page {16.0}else{4.0},|dot|dot.pos);
-        let gap = if shortcuts { 3.0 } else { 4.0 };
-        let dot_scale = if shortcuts { 0.75 } else { 1.0 };
+        // 12–13 页时保留 26px 图标点击区，只收紧旁边的重复页码点。
+        // 13 * 26 + 8 + 64 * .5 + 12 * 1.5 = 396，留在 419px 面板内。
+        let dense_shortcuts=shortcuts && pages.len()>11;
+        let gap = if dense_shortcuts {1.5} else if shortcuts { 3.0 } else { 4.0 };
+        let dot_scale = if dense_shortcuts {0.5} else if shortcuts { 0.75 } else { 1.0 };
         let dot_size = 4.0 * dot_scale;
+        let content_bottom = self.page_height.pos - self.header_shortcut_height();
         let dot_y = if shortcuts {
-            self.page_height.pos - PAGE_SHORTCUT_ROW_H / 2.0
+            content_bottom - PAGE_SHORTCUT_ROW_H / 2.0
         } else {
-            self.page_height.pos - 7.2
+            content_bottom - 7.2
         };
         // 图标和页码点共用底部一行，按可见页面的数量整体居中。
         let dots_width = pages.iter().copied().map(dot_width).sum::<f32>() * dot_scale
             + gap * (pages.len() - 1) as f32;
         let shortcut_slot = 26.0;
-        let group_gap = 14.0;
+        let group_gap = if dense_shortcuts {8.0} else {14.0};
         let shortcut_width = if shortcuts { shortcut_slot * pages.len() as f32 + group_gap } else { 0.0 };
         let mut x = (PW - dots_width - shortcut_width) / 2.0;
         let mut clicked = None;
@@ -4205,30 +4478,7 @@ impl App {
                 };
                 row.fill(center - 10.5, dot_y - 9.0, 21.0, 18.0, 5.0, bg);
                 let icon=row.scaled(center, dot_y, 1.0 - 0.08 * press);
-                if page<PAGE_NAMES.len() {
-                    paint::page_shortcut_icon(&icon, page, center, dot_y, ink);
-                } else {
-                    #[cfg(feature="sdk-js")]
-                    let custom_icon = self.status_pages.get(page-PAGE_NAMES.len())
-                        .and_then(|(id, _)| self.plugins.navigation_icon(id));
-                    #[cfg(feature="sdk-js")]
-                    let use_default_icon = if let Some(custom_icon) = custom_icon {
-                        crate::plugin_canvas_ui::draw_navigation_icon(
-                            &icon.painter, icon.rect(center-9.0,dot_y-9.0,18.0,18.0),
-                            custom_icon.commands(), ink,
-                        );
-                        false
-                    } else {
-                        true
-                    };
-                    #[cfg(not(feature="sdk-js"))]
-                    let use_default_icon = true;
-                    if use_default_icon {
-                        icon.seg((center-5.0,dot_y+4.0),(center-5.0,dot_y+1.0),1.7,ink);
-                        icon.seg((center,dot_y+4.0),(center,dot_y-4.0),1.7,ink);
-                        icon.seg((center+5.0,dot_y+4.0),(center+5.0,dot_y-1.0),1.7,ink);
-                    }
-                }
+                self.draw_navigation_icon(&icon, page, center, dot_y, ink);
                 if button.clicked() { clicked = Some(page); }
                 x += shortcut_slot;
             }
@@ -4309,6 +4559,8 @@ impl App {
             PERFORMANCE_PAGE => self.page_performance(c),
             8 => self.page_weather(c,&actions,env,cmds),
             BLUETOOTH_PAGE => self.page_wireless(c,env),
+            MIHOME_PAGE => self.page_mihome(c,&actions,cmds),
+            CLASH_PAGE => self.page_clash(c,env,cmds),
             CALENDAR_PAGE => self.page_calendar(c,header,env),
             _ => self.page_settings(c),
         }
@@ -4392,7 +4644,9 @@ impl App {
             let plugin_start=std::time::Instant::now();
             let calendar_on=self.module_on(CALENDAR_PAGE);
             let quota_on=self.quota_active();
-            self.plugins.tick_features(todo_on,calendar_on,quota_on,&env.today);
+            if !env.fullscreen_hidden {
+                self.plugins.tick_features(todo_on,calendar_on,quota_on,&env.today);
+            }
             if let Some(minutes)=focus_finished {
                 self.plugins.focus_finished(chrono::Utc::now().timestamp(),minutes,todo_on,calendar_on,quota_on);
             }
@@ -4400,7 +4654,7 @@ impl App {
             for notice in self.plugins.take_script_notices(self.settings.notifications,chrono::Utc::now().timestamp_millis()) {
                 self.receive_plugin_notice(notice);
             }
-            self.sync_status_pages();
+            if !env.fullscreen_hidden { self.sync_status_pages(); }
             crate::resources::PLUGIN_FRAME_US.store(plugin_start.elapsed().as_micros() as usize,std::sync::atomic::Ordering::Relaxed);
         }
         let due: Vec<_> = self.todos.items.iter().enumerate().filter(|(_, item)| todo_on && item.reminder_due(&now)).map(|(i,item)| (i,item.text.clone())).collect();
@@ -4454,10 +4708,14 @@ impl App {
         self.remind_t.step(dt);
         self.sit_t.target = if self.settings.sit_remind { 1.0 } else { 0.0 };
         self.sit_t.step(dt);
-        // 剪贴板记录同时受置物架模块和记录开关控制。
+        // 剪贴板记录同时受桌面架模块和记录开关控制。
         if self.clipboard.is_enabled() != self.clipboard_active() {
             self.clipboard.set_enabled(self.clipboard_active());
         }
+        let last = self.shelf_grid().max_first_row();
+        self.shelf_first = self.shelf_first.min(last);
+        if self.shelf_scroll.pos > last as f32 { self.shelf_scroll.snap(last as f32); }
+        self.shelf_born.retain(|_, at| self.t - *at < 0.35);
         self.shelf_scroll.target = self.shelf_first as f32;
         self.shelf_scroll.step(dt);
         if let Some(at) = self.confirm_clear {
@@ -4645,20 +4903,21 @@ impl App {
         if self.page != 3 {
             self.go(3, 1.0);
         }
-        let (mut added,mut duplicate,mut failed) = (0,0,0);
-        for p in files {
-            if !p.exists() {failed+=1;continue;}
-            if self.shelf.items.contains(&p) {
-                duplicate+=1;
-                continue;
+        let start = self.shelf.items.len();
+        let (duplicate, failed) = match self.shelf.add_many(files) {
+            Ok(counts) => counts,
+            Err(error) => {
+                self.say(format!("桌面架保存失败：{error}"));
+                return;
             }
-            if self.shelf.add(&p).is_ok() {
-                self.shelf_born.insert(p.clone(), self.t);
-                added += 1;
-            }else{failed+=1;}
+        };
+        let added = self.shelf.items.len() - start;
+        // 拖入后定位到末尾，只给可能同屏的新卡片分配动画。
+        for path in self.shelf.items[start..].iter().rev().take(crate::pages::ShelfGrid::MAX_VISIBLE_ITEMS) {
+            self.shelf_born.insert(path.clone(), self.t);
         }
         let message=if added==0 && failed==0 {
-            if duplicate==1{"该文件已在置物架中".into()}else{"这些文件已在置物架中".into()}
+            if duplicate==1{"该文件已在桌面架中".into()}else{"这些文件已在桌面架中".into()}
         }else if added==0 && duplicate==0 {"文件不存在或无法访问".into()}
         else {
             let mut parts=Vec::new();
@@ -4670,7 +4929,7 @@ impl App {
         self.say(message);
         if added>0 {
             self.pet.react(PetState::Happy);
-            self.shelf_first = self.shelf.items.len().saturating_sub(5);
+            self.shelf_first = self.shelf_grid().max_first_row();
         }
     }
 

@@ -915,7 +915,11 @@ pub const POLL_BACKGROUND:Duration=Duration::from_millis(1000);
 /// 没有任何播放器在放时，按请求间隔的 4 倍再放慢，限制在 1～2 秒。
 fn idle_interval(requested:u32)->u32{requested.saturating_mul(4).clamp(1000,2000)}
 impl Poller {
-    pub fn store(&self,enabled:bool,order:std::sync::atomic::Ordering){self.enabled.store(enabled,order);}
+    pub fn store(&self,enabled:bool,order:std::sync::atomic::Ordering){
+        if self.enabled.swap(enabled,order)!=enabled {
+            if let Some(worker)=&self.worker {worker.thread().unpark();}
+        }
+    }
     /// 调整采样间隔；变快时立即唤醒采样线程补查一次，展开音乐页或点控制按钮后马上看到最新状态。
     pub fn set_interval(&self,interval:Duration){
         let ms=interval.as_millis().clamp(50,10_000) as u32;
@@ -959,7 +963,7 @@ pub fn spawn_poller(state: Shared,ctx:eframe::egui::Context)->Poller {
                 artwork.clear(false);playback_clock=PlaybackClock::default();memory=MediaMemory::default();selected_source.clear();
                 #[cfg(windows)] {netease=netease_playback::Reader::default();bodian=bodian::Reader::default();kuwo=kuwo::Reader::default();}
                 if let Ok(mut current)=state.lock(){if !current.title.is_empty(){*current=NowPlaying::default();ctx.request_repaint();}}
-                std::thread::park_timeout(Duration::from_millis(250));continue;
+                std::thread::park();continue;
             }
             let system=query(&mut artwork);
             #[cfg(windows)]

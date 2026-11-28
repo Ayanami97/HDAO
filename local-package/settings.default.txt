@@ -1,0 +1,8 @@
+skin=glass
+island_shape=pill
+glass_blur=1
+wisland_motion=1
+dock=top
+show_page_shortcuts=1
+page_order=11,10,12,0,8,9,7,4,3,1,2,5,6
+visible_pages=1111111111111

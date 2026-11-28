@@ -3,6 +3,9 @@
 //! 所有形变都用「带速度的弹簧」驱动：目标随时可改，速度保留，
 //! 所以展开途中移开、收起途中回来都不会跳变，这是「丝滑」的关键。
 
+/// 交互动画、原生窗口和兼容截图共用的 120 Hz 目标帧间隔。
+pub const INTERACTION_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_nanos(8_333_333);
+
 /// 二阶阻尼弹簧 `x'' = -k(x - target) - c·x'`，半隐式欧拉 + 子步长积分。
 #[derive(Clone, Copy, Debug)]
 pub struct Spring {

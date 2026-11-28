@@ -31,6 +31,8 @@ pub fn take_surface_failures() -> ([usize; 5], usize) {
 
 struct SurfaceState {
     surface: wgpu::Surface<'static>,
+    capture_tx: CaptureSender,
+    capture_rx: CaptureReceiver,
     alpha_mode: wgpu::CompositeAlphaMode,
     width: u32,
     height: u32,
@@ -218,8 +220,6 @@ pub struct Painter {
     depth_texture_view: ViewportIdMap<wgpu::TextureView>,
     msaa_texture_view: ViewportIdMap<wgpu::TextureView>,
     surfaces: ViewportIdMap<SurfaceState>,
-    capture_tx: CaptureSender,
-    capture_rx: CaptureReceiver,
 }
 
 impl Painter {
@@ -243,7 +243,6 @@ impl Painter {
         support_transparent_backbuffer: bool,
         dithering: bool,
     ) -> Self {
-        let (capture_tx, capture_rx) = capture_channel();
         let instance = configuration.wgpu_setup.new_instance().await;
 
         Self {
@@ -266,8 +265,6 @@ impl Painter {
             surfaces: Default::default(),
             msaa_texture_view: Default::default(),
 
-            capture_tx,
-            capture_rx,
         }
     }
 
@@ -437,10 +434,13 @@ impl Painter {
                 "交换链不支持预乘 alpha".into(),
             ));
         }
+        let (capture_tx, capture_rx) = capture_channel();
         self.install_surface(
             ViewportId::ROOT,
             SurfaceState {
                 surface,
+                capture_tx,
+                capture_rx,
                 width: size.width.max(1),
                 height: size.height.max(1),
                 alpha_mode: wgpu::CompositeAlphaMode::PreMultiplied,
@@ -484,10 +484,13 @@ impl Painter {
         } else {
             wgpu::CompositeAlphaMode::Auto
         };
+        let (capture_tx, capture_rx) = capture_channel();
         self.install_surface(
             viewport_id,
             SurfaceState {
                 surface,
+                capture_tx,
+                capture_rx,
                 width: size.width,
                 height: size.height,
                 alpha_mode,
@@ -868,7 +871,7 @@ impl Painter {
                     self.context.clone(),
                     capture_buffer,
                     capture_data,
-                    self.capture_tx.clone(),
+                    surface_state.capture_tx.clone(),
                     viewport_id,
                 );
             }
@@ -885,9 +888,17 @@ impl Painter {
         vsync_sec
     }
 
-    /// Call this at the beginning of each frame to receive the requested screenshots.
+    /// Collect completed captures for callers that dispatch events across all viewports.
     pub fn handle_screenshots(&self, events: &mut Vec<Event>) {
-        for (viewport_id, user_data, screenshot) in self.capture_rx.try_iter() {
+        for id in self.surfaces.keys() {
+            self.handle_screenshots_for(*id, events);
+        }
+    }
+
+    /// A settings window redrawing first must leave the island's readbacks in its queue.
+    pub fn handle_screenshots_for(&self, id: ViewportId, events: &mut Vec<Event>) {
+        let Some(surface) = self.surfaces.get(&id) else { return };
+        for (viewport_id, user_data, screenshot) in surface.capture_rx.try_iter() {
             let screenshot = Arc::new(screenshot);
             for data in user_data {
                 events.push(Event::Screenshot {

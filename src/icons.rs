@@ -9,8 +9,8 @@ use std::collections::{HashMap,HashSet};
 use std::sync::mpsc::{self,Receiver,SyncSender};
 
 #[derive(Clone)]
-pub(crate) struct Preview {pub image:Option<egui::TextureHandle>,pub metadata:String}
-struct Loaded {image:Option<ColorImage>,metadata:String}
+pub(crate) struct Preview {pub image:Option<egui::TextureHandle>,pub is_dir:bool}
+struct Loaded {image:Option<ColorImage>,is_dir:bool}
 type ResultItem=(PathBuf,Loaded);
 
 #[derive(Default)]
@@ -42,25 +42,15 @@ impl Cache {
                 if let Some(oldest)=self.entries.iter().min_by_key(|(_,(_,used))|used).map(|(path,_)|path.clone()){self.entries.remove(&oldest);}
             }
             let image=loaded.image.map(|image|ctx.load_texture(format!("shelf:{}",path.display()),image,egui::TextureOptions::LINEAR));
-            self.entries.insert(path,(Preview{image,metadata:loaded.metadata},self.generation));
+            self.entries.insert(path,(Preview{image,is_dir:loaded.is_dir},self.generation));
         }
         self.generation=self.generation.wrapping_add(1);
         if let Some((preview,used))=self.entries.get_mut(path){*used=self.generation;return Some(preview.clone());}
         if !self.pending.contains(path) && tx.try_send(path.to_path_buf()).is_ok(){self.pending.insert(path.to_path_buf());}
         None
     }
-    pub fn retain(&mut self,paths:&[PathBuf]){
-        self.entries.retain(|path,_|paths.contains(path));self.pending.retain(|path|paths.contains(path));
-    }
     pub fn remove(&mut self,path:&Path){self.entries.remove(path);self.pending.remove(path);}
     pub fn clear(&mut self){self.entries.clear();self.pending.clear();}
-}
-
-fn load_preview(path:&Path)->Loaded {
-    let info=std::fs::metadata(path);
-    let is_dir=info.as_ref().is_ok_and(|metadata|metadata.is_dir());
-    let metadata=info.map(|metadata|if is_dir{"文件夹".into()}else{crate::model::human_size(metadata.len())}).unwrap_or_else(|_|"已移动".into());
-    Loaded{image:file_icon(path,is_dir),metadata}
 }
 
 fn preview_image(width:usize,height:usize,pixels:Vec<u8>)->Option<ColorImage>{
@@ -70,22 +60,26 @@ fn preview_image(width:usize,height:usize,pixels:Vec<u8>)->Option<ColorImage>{
 }
 
 #[cfg(windows)]
-fn file_icon(path: &Path, is_dir: bool) -> Option<ColorImage> {
+fn load_preview(path: &Path) -> Loaded {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::{GetFileAttributesW, FILE_ATTRIBUTE_DIRECTORY, INVALID_FILE_ATTRIBUTES};
     use windows::Win32::UI::Shell::{SIIGBF_ICONONLY,SIIGBF_RESIZETOFIT,SIIGBF_BIGGERSIZEOK};
-    if !path.exists() {
-        return None;
+    // 只取目录标志以选择文件夹图标，不打开文件查询大小。
+    let wide = HSTRING::from(path);
+    let attributes = unsafe { GetFileAttributesW(&wide) };
+    if attributes == INVALID_FILE_ATTRIBUTES {
+        return Loaded { image: None, is_dir: false };
     }
+    let is_dir = attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
     let flags=if is_dir{SIIGBF_ICONONLY}else{SIIGBF_RESIZETOFIT|SIIGBF_BIGGERSIZEOK};
-    if let Some((w, h, px)) = thumbnail(path, 96, flags) {
-        return preview_image(w,h,px);
-    }
-    shell_icon(path)
+    let image = thumbnail(&wide, 96, flags)
+        .and_then(|(w, h, pixels)| preview_image(w, h, pixels))
+        .or_else(|| shell_icon(path));
+    Loaded { image, is_dir }
 }
 
 #[cfg(windows)]
-fn thumbnail(path: &Path, size: i32, flags: windows::Win32::UI::Shell::SIIGBF) -> Option<(usize, usize, Vec<u8>)> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::core::PCWSTR;
+fn thumbnail(path: &windows::core::HSTRING, size: i32, flags: windows::Win32::UI::Shell::SIIGBF) -> Option<(usize, usize, Vec<u8>)> {
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::Graphics::Gdi::{
         DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
@@ -95,10 +89,8 @@ fn thumbnail(path: &Path, size: i32, flags: windows::Win32::UI::Shell::SIIGBF) -
         IShellItemImageFactory, SHCreateItemFromParsingName,
     };
 
-    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    wide.push(0);
     unsafe {
-        let factory: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).ok()?;
+        let factory: IShellItemImageFactory = SHCreateItemFromParsingName(path, None).ok()?;
         let hbmp = factory.GetImage(SIZE { cx: size, cy: size }, flags).ok()?;
         let mut bm = BITMAP::default();
         let got = GetObjectW(
@@ -218,8 +210,8 @@ pub(crate) fn shell_icon(path: &Path) -> Option<ColorImage> {
 }
 
 #[cfg(not(windows))]
-fn file_icon(_path: &Path, _is_dir: bool) -> Option<ColorImage> {
-    None
+fn load_preview(path: &Path) -> Loaded {
+    Loaded { image: None, is_dir: path.is_dir() }
 }
 
 #[cfg(test)]
@@ -238,8 +230,10 @@ mod tests {
         image::RgbaImage::from_pixel(80,40,image::Rgba([230,70,40,255])).save(&picture).unwrap();
         let cases=[(&dir,SIIGBF_ICONONLY),(&picture,SIIGBF_RESIZETOFIT|SIIGBF_BIGGERSIZEOK)];
         let previews:Vec<_>=cases.into_iter().map(|(path,flags)|{
-            let (w,h,pixels)=thumbnail(path,96,flags).unwrap();
-            (load_preview(path).image.unwrap(),preview_image(w,h,pixels).unwrap())
+            let (w,h,pixels)=thumbnail(&windows::core::HSTRING::from(path.as_path()),96,flags).unwrap();
+            let preview = load_preview(path);
+            assert_eq!(preview.is_dir, path == &dir);
+            (preview.image.unwrap(),preview_image(w,h,pixels).unwrap())
         }).collect();
         std::fs::remove_file(&picture).unwrap();std::fs::remove_dir(&dir).unwrap();
         if initialized{unsafe{CoUninitialize();}}
@@ -262,7 +256,7 @@ mod tests {
         let(started,ready)=mpsc::channel();let(release,blocked)=mpsc::channel();
         cache.start(ctx.clone(),move|_|{
             let _=started.send(());let _=blocked.recv();
-            Loaded{image:None,metadata:"文件夹".into()}
+            Loaded{image:None,is_dir:true}
         });
         let path=Path::new("blocked-preview");
         assert!(cache.get(&ctx,path).is_none());
@@ -279,7 +273,7 @@ mod tests {
     #[test]
     fn preview_cache_bounds_textures_and_releases_them_when_cleared(){
         let ctx=egui::Context::default();let mut cache=Cache::default();
-        cache.start(ctx.clone(),|_|Loaded{image:Some(ColorImage::new([8,8],egui::Color32::WHITE)),metadata:"1 KB".into()});
+        cache.start(ctx.clone(),|_|Loaded{image:Some(ColorImage::new([8,8],egui::Color32::WHITE)),is_dir:false});
         for i in 0..40{
             let path=PathBuf::from(format!("preview-{i}"));let deadline=Instant::now()+Duration::from_secs(2);
             while cache.get(&ctx,&path).is_none(){assert!(Instant::now()<deadline);std::thread::sleep(Duration::from_millis(1));}

@@ -330,10 +330,11 @@ mod bottom_dock_tests {
     #[test]
     fn bottom_dock_follows_taskbar_on_every_reveal_and_retraction() {
         use windows::{core::w,Win32::UI::WindowsAndMessaging::*};
-        let work=connected().into_iter().find(|d|d.primary).unwrap().work;
-        // 用临时原生栏覆盖一小段测试边界，验证窗口显隐与真实命中，无需修改系统任务栏。
-        let b=Bounds{left:work.left+30,right:work.left+150,top:work.top,bottom:work.top+90};
         unsafe {
+            // 虚拟桌面之外仍可验证 HWND 的实际命中，且不会被锁屏或其他系统覆盖层遮住。
+            let left=GetSystemMetrics(SM_XVIRTUALSCREEN)-640;
+            let top=GetSystemMetrics(SM_YVIRTUALSCREEN)-400;
+            let b=Bounds{left,right:left+120,top,bottom:top+90};
             let hwnd=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TOPMOST,w!("BUTTON"),None,
                 WS_POPUP,b.left,b.bottom-24,b.right-b.left,24,None,None,None,None).unwrap();
             let display=screen(b,b,hwnd.0 as usize);

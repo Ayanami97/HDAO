@@ -114,6 +114,7 @@ impl DragCapture {
 
 #[derive(Clone,Copy,Default)]
 struct PointerWake {
+    sleeping: bool,
     canvas: Option<RECT>,
     pill_edge: Option<RECT>,
     outside_hover_cursor: Option<(i32,i32)>,
@@ -143,16 +144,23 @@ fn watch_drag(hwnd:HWND,ctx:eframe::egui::Context,wake:Arc<Mutex<PointerWake>>){
     let mut last_hover=None;
     let mut was_over_pill_edge=false;
     let _=std::thread::Builder::new().name("daozai-drag-watch".into()).spawn(move||loop{
-        std::thread::sleep(std::time::Duration::from_millis(80));
+        let pointer=*wake.lock().unwrap_or_else(|e|e.into_inner());
+        std::thread::sleep(std::time::Duration::from_millis(if pointer.sleeping {500} else {80}));
         unsafe {
             let hwnd=HWND(raw as *mut _);
             if !IsWindow(hwnd).as_bool(){return;}
+            let wake=*wake.lock().unwrap_or_else(|e|e.into_inner());
+            if wake.sleeping {
+                was_down=false;
+                last_hover=None;
+                was_over_pill_edge=false;
+                continue;
+            }
             let down=GetAsyncKeyState(VK_LBUTTON.0 as i32)<0 || GetAsyncKeyState(VK_RBUTTON.0 as i32)<0;
             // 松开后补一帧，让拖放状态及时复位；否则静止时一秒才画一帧，连续点击会沿用上次的按下位置。
             if was_down && !down {ctx.request_repaint();}
             was_down=down;
             let passive=GetWindowLongPtrW(hwnd,GWL_EXSTYLE) & WS_EX_TRANSPARENT.0 as isize != 0;
-            let wake=*wake.lock().unwrap_or_else(|e|e.into_inner());
             let mut cursor=POINT::default();
             if (down || passive || wake.pill_edge.is_some() || wake.outside_hover_cursor.is_some())
                 && GetCursorPos(&mut cursor).is_err(){continue;}
@@ -784,9 +792,10 @@ impl Window {
         Some(r)
     }
 
-    pub fn watch_outside_hover(&mut self, pill_hit: Option<eframe::egui::Rect>, cursor: Option<(i32,i32)>, ppp: f32, dock: crate::model::Dock) {
+    pub fn watch_outside_hover(&mut self, pill_hit: Option<eframe::egui::Rect>, cursor: Option<(i32,i32)>, ppp: f32, dock: crate::model::Dock, sleeping: bool) {
         // 只唤醒悬停检查，原生点击区域仍按可见轮廓处理。
         let mut wake = self.crop.drag_wake.lock().unwrap_or_else(|e|e.into_inner());
+        wake.sleeping = sleeping;
         wake.pill_edge = pill_hit.and_then(|hit|collapsed_pill_edge(hit,ppp,dock));
         wake.outside_hover_cursor = cursor;
     }
@@ -1695,18 +1704,21 @@ mod tests {
     fn passive_strip_yields_native_hits_and_expanded_panel_takes_them_back(){
         let _guard=NATIVE_STATE_LOCK.lock().unwrap_or_else(|e|e.into_inner());
         unsafe {
-            let create=||CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TOPMOST,windows::core::w!("BUTTON"),windows::core::w!(""),WS_POPUP|WS_VISIBLE,80,80,80,32,None,None,None,None).unwrap();
+            // 在虚拟桌面之外验证两个真实 HWND，避免用户的置顶窗口或桌面覆盖层截获采样点。
+            let left=GetSystemMetrics(SM_XVIRTUALSCREEN)-240;
+            let top=GetSystemMetrics(SM_YVIRTUALSCREEN)-120;
+            let create=||CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TOPMOST,windows::core::w!("BUTTON"),windows::core::w!(""),WS_POPUP|WS_VISIBLE,left,top,80,32,None,None,None,None).unwrap();
             let tab=create();
             let island=create();
             let mut native=Window{hwnd:island,capture_exclusion:Default::default(),crop:Crop::default(),layering:Layering::Pending,region:(0,0,0,0),expanded:false,hook:HWINEVENTHOOK::default(),page_wheel_hook:None,browser_state:(None,PollClock::now()),drag_capture:DragCapture::default(),glass:None,backdrop:None,blur:false,blur_unavailable:false,opaque_surface:false,outline:ShapeAlpha::default()};
             let saved=hit().lock().unwrap_or_else(|e|e.into_inner()).clone();
-            let find=|x,y|std::thread::spawn(move||WindowFromPoint(POINT{x,y}).0 as usize).join().unwrap();
+            let find=|x,y|std::thread::spawn(move||WindowFromPoint(POINT{x:left+x,y:top+y}).0 as usize).join().unwrap();
             let region=(0.0,0.0,80.0,32.0);
             native.update(region,(0.0,0.0,0.0,0.0),None,None,None,false,1.0,false,false,None);
-            let center=find(120,84);
-            let margin=find(130,96);
+            let center=find(40,4);
+            let margin=find(50,16);
             native.update(region,region,None,None,None,false,1.0,false,true,None);
-            let panel=find(120,84);
+            let panel=find(40,4);
             drop(native);
             let _=DestroyWindow(island);
             let _=DestroyWindow(tab);

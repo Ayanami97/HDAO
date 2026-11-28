@@ -42,7 +42,8 @@ fn receiver_snapshot(
             Some(Device {
                 id: format!("usb:{instance}"),
                 name: name.into(),
-                kind: DeviceKind::Receiver24G,
+                kind: if hardware == "VID_3854&PID_040A" { DeviceKind::Keyboard } else { DeviceKind::Receiver24G },
+                battery_status: (hardware == "VID_3854&PID_040A").then_some("有线 / 不适用"),
                 ..Default::default()
             })
         })
@@ -52,7 +53,7 @@ fn receiver_snapshot(
     devices
 }
 
-fn present_usb_instances() -> Option<Vec<String>> {
+pub(super) fn present_usb_instances() -> Option<Vec<String>> {
     const FLAGS: u32 = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
     // 拔插发生在查询长度和读取之间时，PnP 可能要求扩大缓冲区。
     for _ in 0..3 {
@@ -428,6 +429,7 @@ fn run_scans(
                         .collect();
                     let devices = devices
                         .iter()
+                        .filter(|device| device.battery_status.is_none())
                         .filter(|device| !usb_battery::is_reading(&device.id))
                         .filter_map(|device| worker_receiver(&device.id))
                         .filter(|target| !native.contains(target.usb_instance.as_str()))
@@ -563,7 +565,7 @@ mod tests {
     }
 
     #[test]
-    fn receiver_snapshot_native_catalog_covers_all_23_without_plugin() {
+    fn receiver_snapshot_native_catalog_covers_every_builtin_without_plugin() {
         let rows = builtin_data();
         let instances: Vec<_> = rows
             .iter()
@@ -576,7 +578,7 @@ mod tests {
             })
             .collect();
         let devices = receiver_snapshot(None, &instances);
-        assert_eq!(devices.len(), 23);
+        assert_eq!(devices.len(), rows.len());
         for (instance, row) in instances.iter().zip(rows) {
             let device = devices
                 .iter()
@@ -713,6 +715,16 @@ mod tests {
                 && device.connected
                 && device.battery.is_none()
                 && device.reading.is_none()));
+    }
+
+    #[test]
+    fn wired_centauri_has_no_invented_battery() {
+        let devices=receiver_snapshot(None, [r"USB\VID_3854&PID_040A\TEST"]);
+        assert_eq!(devices.len(),1);
+        assert_eq!(devices[0].kind, DeviceKind::Keyboard);
+        assert_eq!(devices[0].battery,None);
+        assert_eq!(devices[0].reading,None);
+        assert_eq!(devices[0].battery_text(), "有线 / 不适用");
     }
 
     #[test]

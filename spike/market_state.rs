@@ -398,6 +398,7 @@ impl LocalPlugins {
                 values: Values::new(),
                 storage: Value::Null,
                 material_granted: false,
+                audio_output_granted: false,
                 source_grant: None,
                 source_refresh_seconds: None,
                 market_revoked: false,
@@ -473,6 +474,9 @@ impl LocalPlugins {
                 record.storage = current.storage.clone();
                 record.notice_history = current.notice_history.clone();
                 record.enabled = current.enabled;
+                // A permission revoked while the download was running stays revoked.
+                record.audio_output_granted = current.audio_output_authorized()
+                    && record.package.as_ref().is_some_and(|package| package.manifest.requests_audio_output());
                 record.source_grant = current.source_grant().cloned();
                 record.source_refresh_seconds = current.source_refresh_seconds;
                 let scope_changed = match (current.network(), record.network()) {

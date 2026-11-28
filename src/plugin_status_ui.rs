@@ -38,7 +38,6 @@ use std::{
 };
 
 pub(crate) const STATUS_PAGE_H: f32 = 236.0;
-#[cfg(windows)]
 pub(crate) const ATTRIBUTION_HEIGHT: f32 = 22.0;
 
 const LEFT: f32 = 42.0;
@@ -52,7 +51,9 @@ const MAX_PAGE_HEIGHT: f32 = 348.0;
 const MAX_CARD_HEIGHT: f32 = MAX_PAGE_HEIGHT - CONTENT_TOP - PAGE_BOTTOM_SPACE;
 const CANVAS_LEFT: f32 = 16.0;
 const CANVAS_WIDTH: f32 = crate::app::PW - CANVAS_LEFT * 2.0;
-const MAX_CANVAS_CONTENT_HEIGHT: f32 = 360.0;
+const MAX_CANVAS_CONTENT_HEIGHT: f32 = crate::plugin_canvas::MAX_HEIGHT;
+pub(crate) const MAX_STATUS_HEIGHT: f32 = CONTENT_TOP + MAX_CANVAS_CONTENT_HEIGHT + PAGE_BOTTOM_SPACE
+    + if cfg!(windows) { ATTRIBUTION_HEIGHT } else { 0.0 };
 pub(crate) type CanvasPaint<'a> = dyn FnMut(&Card<'_>, &Arc<Canvas>, egui::Rect, CanvasTheme) + 'a;
 
 #[derive(Clone, Copy)]

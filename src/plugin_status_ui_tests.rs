@@ -14,6 +14,143 @@ fn install(h: &mut H, profile: &Path, id: &str, name: &str, data: &Value) {
     install_with_source(h, profile, id, name, &source, None);
 }
 
+#[test]
+fn header_shortcut_opens_the_selected_plugin_with_or_without_music_on_every_dock() {
+    use crate::app::{MUSIC_PAGE, PAGE_NAMES, SHELF_PAGE};
+    use crate::model::Dock;
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut h = H::new();
+    let profile = crate::model::config_dir();
+    let id = "genghao.sound";
+    let key = "plugin:genghao.sound";
+    install(&mut h, &profile, id, "音频设备切换", &json!({"state":"running","label":"播放设备"}));
+    h.app.plugins.enable(id, true).unwrap();
+    let shortcut = |h: &H, key: &str| {
+        h.ctx.read_response(egui::Id::new(("card", true, ("header-shortcut", key)))).map(|r| r.interact_rect)
+    };
+    let settle = |h: &mut H| { for _ in 0..110 { frame_control_draw(h, None, vec![]); } };
+    let click = |h: &mut H, pos| {
+        frame_control_draw(h, Some(pos), vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame_control_draw(h, Some(pos), vec![egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+            }]);
+        }
+    };
+    let five = [key, "music", "shelf", "mihome", "clash"];
+    for dock in [Dock::Top, Dock::Bottom, Dock::Left, Dock::Right] {
+        h.app.settings.dock = dock;
+        h.media = Default::default();
+        h.app.settings.header_shortcuts = vec![key.to_owned()];
+        h.app.show_page(SHELF_PAGE);
+        settle(&mut h);
+        let button = shortcut(&h, key).expect("未播放音乐时仍应显示音频设备入口");
+        click(&mut h, button.center());
+        assert_eq!(h.app.page(), PAGE_NAMES.len());
+
+        h.media = crate::smtc::NowPlaying { source: "cloudmusic.exe".into(), title: "测试歌曲".into(),
+            artist: "测试".into(), playing: true, duration: 120.0, ..Default::default() };
+        h.app.settings.header_shortcuts = five.iter().map(|&k| k.to_owned()).collect();
+        h.app.show_page(SHELF_PAGE);
+        settle(&mut h);
+        let buttons = five.map(|k| shortcut(&h, k).expect("五个入口都应可点"));
+        assert!(h.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
+            if t.galley.text() == "音频设备切换" && buttons[0].contains(t.visual_bounding_rect().center()))),
+            "总宽度充足时应显示完整的音频插件名称");
+        let gear = h.ctx.read_response(egui::Id::new(("card", true, "page-settings"))).unwrap().interact_rect;
+        let music = h.ctx.read_response(egui::Id::new(("card", true, "header-music"))).unwrap().interact_rect;
+        for (i, button) in buttons.iter().enumerate() {
+            assert!(button.width() >= 40.0 && button.height() >= 19.0, "{dock:?}: {button:?}");
+            assert!(button.bottom() <= gear.top() && button.bottom() <= music.top());
+            if i > 0 { assert!(buttons[i-1].right() <= button.left()); }
+        }
+        click(&mut h, buttons[0].center());
+        assert_eq!(h.app.page(), PAGE_NAMES.len());
+        settle(&mut h);
+        let music = h.ctx.read_response(egui::Id::new(("card", true, "header-music"))).unwrap().interact_rect;
+        click(&mut h, music.center());
+        assert_eq!(h.app.page(), MUSIC_PAGE);
+    }
+    h.app.settings.header_shortcuts = vec![key.to_owned()];
+    h.app.plugins.enable(id, false).unwrap();
+    h.app.show_page(SHELF_PAGE);
+    settle(&mut h);
+    assert!(shortcut(&h, key).is_none());
+}
+
+#[test]
+fn side_dock_extreme_offsets_keep_the_full_shelf_and_shortcuts_on_screen() {
+    use crate::display_layout::Bounds;
+    use crate::model::{Dock, ISLAND_OFFSET_MAX};
+    use crate::side_dock::{SIDE_H, SIDE_W};
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut h = H::new();
+    install_page_shortcuts_fixture(&mut h);
+    h.app.plugins.enable(SHORTCUT_FIXTURE_ID, true).unwrap();
+    h.app.settings.header_shortcuts = vec!["music".into()];
+    h.app.settings.shelf_columns = 4;
+    h.app.shelf.items = (0..16).map(|i| format!("test-{i}.txt").into()).collect();
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(SIDE_W, SIDE_H));
+    let desktop = Bounds { left: -2560, top: -240, right: 0, bottom: 1200 };
+    for dock in [Dock::Left, Dock::Right] {
+        for offset in [-ISLAND_OFFSET_MAX, ISLAND_OFFSET_MAX] {
+            h.app.settings.dock = dock;
+            h.app.settings.island_offset = offset;
+            h.app.show_page(crate::app::SHELF_PAGE);
+            let mut screen = Rect::NOTHING;
+            for _ in 0..100 { screen = island_drag_frame(&mut h, desktop, 1.5, None, None); }
+            let visible = screen.intersect(win);
+            assert_eq!(h.app.shelf_grid().visible_rows, 4);
+            let compact = h.app.island_rect(win, 36.0, 90.0);
+            assert_eq!(compact.center().y, win.center().y, "保留收起锚点");
+            let panel = h.app.island_rect(win, h.app.expanded_width(), h.app.expanded_height());
+            assert!(visible.contains_rect(panel), "{dock:?} {offset}: {visible:?} / {panel:?}");
+            let header = h.ctx.read_response(egui::Id::new(("card", true, ("header-shortcut", "music")))).unwrap().interact_rect;
+            let footer = h.ctx.read_response(egui::Id::new(("card", true, ("page-shortcut", h.app.page())))).unwrap().interact_rect;
+            for button in [header, footer] {
+                assert!(button.height() >= 19.0 && panel.contains_rect(button));
+                assert!(h.hit.contains_rect(button) && h.region.contains_rect(button));
+            }
+        }
+    }
+}
+
+#[test]
+fn header_shortcuts_and_footer_fit_the_tallest_docked_plugin_page() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut h = H::new();
+    let id = "example.tall-shortcut-target";
+    let source = crate::model::config_dir().join(id);
+    fs::create_dir_all(&source).unwrap();
+    let manifest = json!({
+        "id":id,"name":"画布测试","version":"1.0.0","author":"验收","api":1,"runtime":"js","entry":"main.js","cover":"cover.png",
+        "owner":"status","capabilities":["status.page","status.canvas"],"permissions":{},"settings":[],"dataVersion":1
+    });
+    fs::write(source.join("plugin.json"), manifest.to_string()).unwrap();
+    fs::write(source.join("cover.png"), include_bytes!("../spike/examples/payday/cover.png")).unwrap();
+    fs::write(source.join("main.js"), r#"function refresh() { return {status:{state:"running",label:"最长画布"},
+        canvas:{height:360,nodes:[{text:"画布底部",at:[10,350],size:12,fill:"$text"}]}}; }"#).unwrap();
+    h.app.plugins.install(&source.join("plugin.json")).unwrap();
+    h.app.plugins.enable(id, true).unwrap();
+    settled(&mut h, id, StatusHealth::Ready);
+    install_page_shortcuts_fixture(&mut h);
+    h.app.plugins.enable(SHORTCUT_FIXTURE_ID, true).unwrap();
+    for dock in [crate::model::Dock::Top, crate::model::Dock::Bottom] {
+        h.app.settings.dock = dock;
+        h.app.settings.header_shortcuts = vec!["shelf".into()];
+        h.app.show_status_page(id);
+        for _ in 0..110 { frame_control_draw(&mut h, None, vec![]); }
+        #[cfg(windows)]
+        assert!(h.app.expanded_height() + crate::plugin_status_ui::ATTRIBUTION_HEIGHT <= WIN_H,
+            "原生宿主还要为使用 HTTPS 数据源的插件预留署名位置");
+        let header = h.ctx.read_response(egui::Id::new(("card", true, ("header-shortcut", "shelf")))).unwrap().interact_rect;
+        let footer = h.ctx.read_response(egui::Id::new(("card", true, ("page-shortcut", h.app.page())))).unwrap().interact_rect;
+        assert!(header.top() >= 0.0 && footer.bottom() <= WIN_H && header.height() >= 19.0 && footer.height() >= 21.0);
+        assert!(h.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
+            if t.galley.text() == "画布底部" && s.clip_rect.contains(t.visual_bounding_rect().center()))));
+    }
+}
+
 fn install_with_source(
     h: &mut H,
     profile: &Path,
@@ -281,7 +418,17 @@ fn plugin_page_order_drag_persists_across_restart_and_visibility() {
         let focus = sidebar_y(output, "专注与健康").expect("左栏应显示专注与健康");
         assert!(music < plugin && plugin < focus, "左栏应与页面管理使用同一顺序");
     };
-    let original = render_settings(&mut h, size, vec![]);
+    let mut original = render_settings(&mut h, size, vec![]);
+    // 新增内置页后，插件默认位于滚动区域下方；像用户一样滚动到条目。
+    for _ in 0..12 {
+        let visible=original.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text)
+            if text.galley.text()==name && text.visual_bounding_rect().left()>180.0
+            && shape.clip_rect.contains_rect(text.visual_bounding_rect())));
+        if visible {break;}
+        render_settings(&mut h,size,vec![egui::Event::PointerMoved(egui::pos2(650.0,700.0)),
+            egui::Event::MouseWheel{unit:egui::MouseWheelUnit::Point,delta:egui::vec2(0.0,-80.0),modifiers:Default::default()}]);
+        for _ in 0..12 {original=render_settings(&mut h,size,vec![]);}
+    }
     let music = position(&original, "播放控制与同步歌词");
     let focus = position(&original, "番茄钟与休息计时");
     let plugin = position(&original, name);
@@ -345,6 +492,13 @@ fn plugin_page_management_controls_fit_one_row_at_minimum_width() {
 
     let size = egui::vec2(600.0, 900.0);
     render_settings(&mut h, size, vec![]);
+    render_settings(&mut h, size, vec![
+        egui::Event::PointerMoved(egui::pos2(480.0, 700.0)),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -260.0), modifiers: Default::default(),
+        },
+    ]);
+    for _ in 0..12 { render_settings(&mut h, size, vec![]); }
     let output = render_settings(&mut h, size, vec![]);
     let text_rect = |labels: &[&str], near_y: Option<f32>| {
         output.shapes.iter().find_map(|shape| match &shape.shape {

@@ -196,6 +196,9 @@ impl LocalPlugins {
         if previous.source_kind() != package.manifest.source_kind() {
             record.source_grant = None;
         }
+        if previous.requests_audio_output() != package.manifest.requests_audio_output() {
+            record.audio_output_granted = false;
+        }
         record.values = package.settings_values(&record.values);
         record.package = Some(package);
         #[cfg(windows)]
@@ -231,6 +234,8 @@ impl LocalPlugins {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct MockInput {
+    #[serde(rename = "audioOutputs")]
+    pub(super) audio_outputs: Option<audio_output::Snapshot>,
     pub(super) settings: Option<Values>,
     #[serde(default)]
     pub(super) storage: Value,

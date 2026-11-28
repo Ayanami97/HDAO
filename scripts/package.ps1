@@ -16,8 +16,9 @@ try {
         # QuickJS 的 C 断言使用宽字符源文件名，MSVC 要单独去掉构建目录前缀。
         $originalCL = $env:CL
         $originalTestBuild = $env:DAOZAI_TEST_BUILD
+        $originalBuildLabel = $env:DAOZAI_BUILD_LABEL
         try {
-            Remove-Item Env:DAOZAI_TEST_BUILD -ErrorAction SilentlyContinue
+            Remove-Item Env:DAOZAI_TEST_BUILD, Env:DAOZAI_BUILD_LABEL -ErrorAction SilentlyContinue
             $trimFlags = $privatePaths | ForEach-Object { '"/d1trimfile:' + $_ + '"' }
             $env:CL = (@($originalCL) + $trimFlags) -join ' '
             cargo +stable-x86_64-pc-windows-msvc build --locked --release --features sdk-js,sdk-material --bin daozai --target x86_64-pc-windows-msvc
@@ -25,6 +26,7 @@ try {
         } finally {
             $env:CL = $originalCL
             $env:DAOZAI_TEST_BUILD = $originalTestBuild
+            $env:DAOZAI_BUILD_LABEL = $originalBuildLabel
         }
     }
     if (-not $Executable) {
@@ -55,14 +57,20 @@ try {
     New-Item -ItemType Directory -Path $stagingDirectory -Force | Out-Null
     Copy-Item -LiteralPath $binary.FullName -Destination (Join-Path $stagingDirectory 'daozai.exe')
     # ZIP 保留给免安装使用和应用内更新；普通用户只需下载安装 EXE。
-    @('LICENSE','THIRD_PARTY_NOTICES.txt') | ForEach-Object {
-        Copy-Item -LiteralPath (Join-Path $projectRoot $_) -Destination $stagingDirectory -Recurse
+    foreach ($file in (Get-Content -LiteralPath (Join-Path $projectRoot 'installer\bundle-files.txt') -Encoding UTF8)) {
+        $destination = Join-Path $stagingDirectory $file
+        New-Item -ItemType Directory -Path (Split-Path $destination -Parent) -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $projectRoot $file) -Destination $destination
     }
     # 免安装包没有开始菜单：附带一个只调用 daozai.exe --collect-diagnostics 的 cmd，岛仔打不开时双击收集。
     Copy-Item -LiteralPath (Join-Path $projectRoot 'installer\收集岛仔诊断.cmd') -Destination $stagingDirectory
     $setup = Join-Path $outputDirectory "Daozai-Setup-v$version-x64.exe"
-    & $NsisCompiler /V2 /WX "/DAPP_VERSION=$version" "/DPROJECT_DIR=$projectRoot" "/DSOURCE_EXE=$($binary.FullName)" "/DOUTPUT_FILE=$setup" (Join-Path $projectRoot 'installer\setup.nsi')
-    if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
+    $bundleInclude = Join-Path $outputDirectory ('bundle-' + [Guid]::NewGuid().ToString('N') + '.nsh')
+    try {
+        & (Join-Path $projectRoot 'installer\write-bundle-include.ps1') -OutputPath $bundleInclude
+        & $NsisCompiler /V2 /WX "/DBUNDLE_INCLUDE=$bundleInclude" "/DAPP_VERSION=$version" "/DPROJECT_DIR=$projectRoot" "/DSOURCE_EXE=$($binary.FullName)" "/DOUTPUT_FILE=$setup" (Join-Path $projectRoot 'installer\setup.nsi')
+        if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
+    } finally { [IO.File]::Delete($bundleInclude) }
     $archive = Join-Path $outputDirectory "$packageName.zip"
     Compress-Archive -LiteralPath $stagingDirectory -DestinationPath $archive
     @($setup, $archive) | ForEach-Object {

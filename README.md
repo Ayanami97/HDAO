@@ -1,3 +1,7 @@
+> **小皓的岛仔整合版**基于 Rust 版岛仔，加入米家设备控制、外设电量、Clash 系统代理和音频输出切换。展开顶栏可固定五个页面，支持内置功能和插件页。桌面架可选每排 2–6 列，悬停展开和翻页以 120 帧/秒为目标，全屏时自动休眠。
+>
+> 在「设置 › 页面管理 › 顶栏快捷按钮」中添加常用页面。要固定「音频设备切换」，先按安装包中的说明安装并启用同名插件。外设型号、米家能力和毛玻璃动效的来源见[外设适配说明](THIRD_PARTY_PERIPHERALS.txt)、[米家来源](docs/MIHOME-SOURCES.md)和 [wisland 动效说明](docs/WISLAND-STYLE.md)。本整合版按 GPL-3.0 分发，原岛仔的 MIT 声明保留于 `LICENSE-MIT`。
+
 <div align="center">
 
 <img src="assets/daozai-logo.png" width="112" alt="岛仔" />
@@ -8,12 +12,12 @@
 
 Windows 桌面信息岛，抬眼就能看消息、歌词、日程、天气、系统性能、蓝牙电量和 AI 额度。
 
-[![最新版本](https://img.shields.io/github/v/release/Renly1994/xiaotang-daozai?color=7955b8&label=最新版本)](https://github.com/Renly1994/xiaotang-daozai/releases/latest)
+[![最新版本](https://img.shields.io/github/v/release/Ayanami97/daozai?color=7955b8&label=最新版本)](https://github.com/Ayanami97/daozai/releases/latest)
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4)](#下载安装)
-[![开源许可](https://img.shields.io/badge/License-MIT-3cbf91)](LICENSE)
+[![开源许可](https://img.shields.io/badge/License-GPL--3.0-3cbf91)](LICENSE)
 [![Rust 与 egui](https://img.shields.io/badge/Rust-egui-8b6ca8)](#从源码构建与参与开发)
 
-**[下载 Windows 版](https://github.com/Renly1994/xiaotang-daozai/releases/latest)** · [使用指南](docs/USAGE.md) · [更新记录](CHANGELOG.md) · [反馈问题](https://github.com/Renly1994/xiaotang-daozai/issues)
+**[下载 Windows 版](https://github.com/Ayanami97/daozai/releases/latest)** · [使用指南](docs/USAGE.md) · [更新记录](CHANGELOG.md) · [反馈问题](https://github.com/Ayanami97/daozai/issues)
 
 </div>
 
@@ -174,7 +178,7 @@ Windows 桌面信息岛，抬眼就能看消息、歌词、日程、天气、系
 
 ## 下载安装
 
-前往 **[最新正式版](https://github.com/Renly1994/xiaotang-daozai/releases/latest)**，按使用习惯选择：
+前往 **[最新正式版](https://github.com/Ayanami97/daozai/releases/latest)**，按使用习惯选择：
 
 | 下载文件 | 使用方式 |
 | --- | --- |
@@ -184,7 +188,7 @@ Windows 桌面信息岛，抬眼就能看消息、歌词、日程、天气、系
 
 首次安装默认创建桌面快捷方式、不开机自启。安装后从小岛或托盘打开设置，选择需要的功能和连接。
 
-**更新**：设置 → 关于 → 检查更新。支持应用内下载、校验后重启更新，也可从发布页下载覆盖安装；升级保留原设置和数据，卸载同样保留用户数据。下载窗口提供夸克网盘备用入口。
+在「设置 → 关于 → 检查更新」中可下载并校验本仓库的新版本，也可从 GitHub Releases 下载安装程序。安装器与原版岛仔共用应用标识，覆盖安装会保留原有设置和数据。
 
 自动更新提示集中在启动时，稍晚查到的版本可在「关于」查看。需要反馈问题时，可以从设置、开始菜单或免安装包使用「收集岛仔诊断」，直接生成 ZIP 文件。
 
@@ -216,7 +220,6 @@ QQ 收信、邮件日程和飞书个人日历已进行真实账号测试。其�
 - 岛仔没有自建的邮件或日程上传后台；开启联网功能后，会访问对应服务商与歌词服务。
 - 天气只用城市名或由定位服务给出的经纬度查询 Open-Meteo；自动定位通过 `ipwho.is` 获取大致城市，失败时尝试 FreeIPAPI，不读取账号信息。最近一次天气结果缓存在 `%APPDATA%\Daozai\weather-cities.json`；本机连接诊断只记录服务域名、请求阶段、路由、耗时及错误类别，不记录 IP、坐标或代理凭据，不会自动上传。
 - 插件集市从 Gitee 加载目录、封面和作者头像。下载与收藏统计使用随机安装标识和该插件的操作记录。
-- 感谢墙的公开名单和图片从 GitHub Pages 加载并缓存在本机。
 
 完整说明见 [隐私与安全](docs/PRIVACY.md)。
 
@@ -248,14 +251,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1
 
 ## 开源与致谢
 
-岛仔原创代码采用 [MIT License](LICENSE)。Rust 依赖、vendored 代码、第三方图标及品牌标识沿用各自的许可或权利声明；MIT 不授予服务商标使用权，也不代表官方合作或认证。详见 [第三方声明](THIRD_PARTY_NOTICES.txt) 和 [依赖说明](docs/DEPENDENCIES.md)。
+本整合版包含基于 GPL-3.0 米家接口适配的代码，整体按 [GPL-3.0](LICENSE) 分发。原岛仔原创代码的 [MIT 声明](LICENSE-MIT) 保留。Rust 依赖、vendored 代码、第三方图标及品牌标识沿用各自的许可或权利声明，不代表官方合作或认证。详见 [第三方声明](THIRD_PARTY_NOTICES.txt)、[米家来源](docs/MIHOME-SOURCES.md) 和 [依赖说明](docs/DEPENDENCIES.md)。
 
 「悬浮云」皮肤作者：啵（[@hanhb123](https://github.com/hanhb123)）。感谢 egui／eframe、Rust 社区，以及提供参考与素材的开源项目。
 
 ## 感谢支持
 
-![感谢支持岛仔的朋友们](https://raw.githubusercontent.com/Renly1994/xiaotang-daozai/refs/heads/supporters-data/supporters/v1/wall.webp)
-
-喜欢岛仔的话，欢迎点一个 **Star**，也可以在 **设置 → 关于 → 支持作者** 请岛仔喝杯咖啡。
-
-在 **设置 → 关于 → 支持作者 → 查看感谢墙** 也能看到最新的支持名单。
+喜欢这个版本的话，可以给项目点一个 **Star**，也可以在 **设置 → 关于 → 支持作者** 用微信或支付宝支持小皓。

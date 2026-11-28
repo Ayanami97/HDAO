@@ -45,22 +45,45 @@ pub struct Observation {
     pub fullscreen: Option<crate::display_layout::Bounds>,
 }
 
-/// 跨进程输入法查询和 COM 状态采样留在后台，只在状态改变时唤醒界面。
-pub fn observe(ctx:eframe::egui::Context,initial:Snapshot,input:Option<crate::input::State>)->Receiver<Observation> {
+pub struct Observer {
+    rx: Receiver<Observation>,
+    sleeping: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Observer {
+    pub fn try_recv(&self) -> std::result::Result<Observation, mpsc::TryRecvError> {
+        self.rx.try_recv()
+    }
+
+    pub fn set_sleeping(&self, sleeping: bool) {
+        self.sleeping.store(sleeping, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// 全屏休眠时只观察前台窗口，停止跨进程输入法、音频和网络查询。
+pub fn observe(ctx:eframe::egui::Context,initial:Snapshot,input:Option<crate::input::State>)->Observer {
     let(tx,rx)=mpsc::sync_channel(1);
+    let sleeping = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let alive = Arc::downgrade(&sleeping);
     std::thread::Builder::new().name("daozai-system".into()).spawn(move||{
         let mut current=Observation{system:initial,input,fullscreen:None};
         let mut delivered=None;
         let mut sampled=crate::poll_clock::PollClock::default();
         let mut input_at=sampled;
-        loop {
-            let identity=crate::input::State::identity();
-            let changed=identity.map(|state|(state.context,state.layout))!=current.input.map(|state|(state.context,state.layout));
-            if changed || crate::input::switch_recent() || input_at.ready(std::time::Duration::from_secs(1)){
-                current.input=crate::input::State::read();input_at=crate::poll_clock::PollClock::now();
+        let mut was_asleep = false;
+        while let Some(control) = alive.upgrade() {
+            let asleep = control.load(std::sync::atomic::Ordering::Relaxed);
+            if !asleep {
+                let identity=crate::input::State::identity();
+                let changed=identity.map(|state|(state.context,state.layout))!=current.input.map(|state|(state.context,state.layout));
+                if was_asleep || changed || crate::input::switch_recent() || input_at.ready(Duration::from_secs(1)){
+                    current.input=crate::input::State::read();input_at=crate::poll_clock::PollClock::now();
+                }
             }
-            if sampled.ready(std::time::Duration::from_millis(500)){
-                current.system=Snapshot::read();current.fullscreen=fullscreen();sampled=crate::poll_clock::PollClock::now();
+            if was_asleep != asleep || sampled.ready(Duration::from_millis(500)){
+                current.fullscreen=fullscreen();
+                if !asleep {current.system=Snapshot::read();}
+                sampled=crate::poll_clock::PollClock::now();
             }
             if delivered.as_ref()!=Some(&current) {
                 match tx.try_send(current.clone()) {
@@ -69,10 +92,12 @@ pub fn observe(ctx:eframe::egui::Context,initial:Snapshot,input:Option<crate::in
                     Err(mpsc::TrySendError::Full(_))=>{},
                 }
             }
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            was_asleep = asleep;
+            drop(control);
+            std::thread::sleep(Duration::from_millis(if asleep {500} else {100}));
         }
     }).ok();
-    rx
+    Observer { rx, sleeping }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NetworkKind { Wifi, Ethernet, #[default] Other }
@@ -863,7 +888,7 @@ fn connect_inner(ctx:eframe::egui::Context,filter:crate::messenger::Notification
 }
 
 pub fn pick_files() -> Result<Vec<std::path::PathBuf>> {
-    pick_files_for("添加文件到置物架",true)
+    pick_files_for("添加文件到桌面架",true)
 }
 
 pub fn pick_files_for(title:&str,multiple:bool) -> Result<Vec<std::path::PathBuf>> {

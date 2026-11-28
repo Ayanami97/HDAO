@@ -1,0 +1,30 @@
+{
+  "id": "genghao.sound",
+  "name": "音频设备切换",
+  "author": "Ayanami97",
+  "version": "1.1.2",
+  "api": 1,
+  "runtime": "js",
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": ["status.page", "status.canvas", "action", "audio.output", "settings", "storage", "timer"],
+  "statusLayout": {
+    "components": [{"type":"canvas"}],
+    "style": {"surface":"plain"}
+  },
+  "navigationIcon": {
+    "path": "M3 9H7L12 5V19L7 15H3Z M15 9Q18 12 15 15 M18 6Q24 12 18 18",
+    "background": "#3079BD"
+  },
+  "dataVersion": 1,
+  "permissions": {"audio.output": true},
+  "settings": [{
+    "key": "device_names",
+    "type": "choice",
+    "label": "设备名称",
+    "default": "short",
+    "choices": [{"label":"简称","value":"short"},{"label":"Windows 系统名称","value":"system"}]
+  }],
+  "refreshSeconds": 60
+}

@@ -1,7 +1,7 @@
 //! 五个页面：音乐 → 专注 → 饮水 → 置物 → 待办。
 //! 坐标全部是面板局部逻辑点（419×140），文字 y 是基线。
 
-use crate::anim::{self, lerp, smoothstep, Spring};
+use crate::anim::{self, lerp, smoothstep};
 use crate::app::{App, Cmd, Env, Phase};
 use crate::mail;
 #[cfg(all(windows, feature = "sdk-material"))]
@@ -14,6 +14,43 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 
 /// 剪贴板分栏一屏显示的条数。
 pub(crate) const CLIP_ROWS: usize = 4;
+pub(crate) struct ShelfGrid {
+    pub columns: usize,
+    pub rows: usize,
+    pub visible_rows: usize,
+    pub width: f32,
+}
+
+impl ShelfGrid {
+    pub const ROW_HEIGHT: f32 = 94.0;
+    const MAX_COLUMNS: usize = 6;
+    const MAX_SIDE_ROWS: usize = 4;
+    // 滚动时，上下边缘可能各显示半行。
+    pub const MAX_VISIBLE_ITEMS: usize = Self::MAX_COLUMNS * (Self::MAX_SIDE_ROWS + 1);
+    const TOP: f32 = 32.0;
+    const FOOTER: f32 = 28.0;
+
+    pub fn new(count: usize, columns: usize, max_width: f32, max_height: f32, side: bool) -> Self {
+        let columns = columns.clamp(2, Self::MAX_COLUMNS);
+        let rows = count.div_ceil(columns);
+        let available_rows = ((max_height - Self::TOP - Self::FOOTER) / Self::ROW_HEIGHT).floor() as usize;
+        let visible_rows = rows.min(available_rows.clamp(1, if side { Self::MAX_SIDE_ROWS } else { 3 }));
+        let preferred_width = 64.0 + 88.0 * columns.min(count) as f32;
+        let width = preferred_width.max(crate::app::PW).min(max_width.max(crate::app::PW));
+        Self { columns, rows, visible_rows, width }
+    }
+
+    pub fn max_first_row(&self) -> usize { self.rows.saturating_sub(self.visible_rows) }
+
+    pub fn body(&self) -> Rect {
+        let left = (crate::app::PW - self.width) / 2.0 + 36.0;
+        Rect::from_min_size(Pos2::new(left, Self::TOP),
+            egui::vec2(self.width - 72.0, self.visible_rows as f32 * Self::ROW_HEIGHT))
+    }
+
+    pub fn height(&self) -> f32 { (self.body().bottom() + Self::FOOTER).max(crate::app::PH) }
+}
+
 const MUSIC_VOLUME_RECT: Rect = Rect::from_min_max(Pos2::new(345.0,6.0),Pos2::new(389.0,104.0));
 
 fn mmss(secs: f64) -> String {
@@ -697,11 +734,11 @@ impl App {
         }
     }
 
-    // ================= 置物架 =================
+    // ================= 桌面架 =================
     /// 标题旁的「文件 | 剪贴板」分栏，返回分栏右边缘。
-    /// 页面标题处的「置物架 | 剪贴板」分栏，返回分栏右边缘。
+    /// 页面标题处的「桌面架 | 剪贴板」分栏，返回分栏右边缘。
     fn shelf_tabs(&mut self, c: &Card, x: f32) -> f32 {
-        let labels = ["置物架", "剪贴板"];
+        let labels = ["桌面架", "剪贴板"];
         let font = 12.0;
         let widths: Vec<f32> = labels.iter().map(|l| c.text_w(l, font, W::Bold) + 14.0).collect();
         let total = widths.iter().sum::<f32>() + 4.0;
@@ -741,35 +778,40 @@ impl App {
         }
         header.text(344.0,23.0,"添加",size::SMALL,W::Regular,theme::GRAY,H::Right);
         if header.hit(311.0,8.0,38.0,22.0,"shelf-add").on_hover_text("从电脑选择文件").clicked(){cmds.push(Cmd::AddFiles);}
-        if n>5 {c.text(209.5,121.0,&format!("{}–{} / {n} · 滚轮查看",self.shelf_first+1,(self.shelf_first+5).min(n)),10.5,W::Regular,theme::DIM,H::Center);}
+        let grid = self.shelf_grid();
+        let footer = grid.body().bottom() + 12.0;
+        if grid.max_first_row() > 0 {
+            let first = self.shelf_first.min(grid.max_first_row());
+            let range = format!("{}–{} / {n} · 滚轮查看", first * grid.columns + 1,
+                ((first + grid.visible_rows) * grid.columns).min(n));
+            c.text(209.5, footer + 2.0, &range, 10.5, W::Regular, theme::DIM, H::Center);
+        }
 
         if n > 0 {
-            // 「添加」左边的「清空」：第一次点变红，3 秒内再点才真正清空。
-            // 「确认」与「清空」同宽，不会挤到顶栏时间。
+            // 第一次点变红，3 秒内再点才清空。
             let confirming = self.confirm_clear.is_some();
             let label = if confirming { "确认" } else { "清空" };
             let lw = c.text_w("清空", size::SMALL, W::Regular) + 16.0;
             let base = if confirming { Color32::from_rgb(120, 28, 36) } else { theme::BTN };
             let hover = if confirming { Color32::from_rgb(150, 34, 44) } else { theme::BTN_HOVER };
             // 放在右下角：顶栏中间是日期时间，宽度随 12 小时制等设置变化。
-            let (x, y) = (377.0 - lw, 109.0);
+            let (x, y) = (grid.body().right() - lw, footer - 10.0);
             let card=c.faded(1.0-drag);
             let (r, bc) = if self.glassy() && !confirming {
                 paint::glass_capsule(&card, x, y, lw, 17.0, "shelf-clear", 0.14, 0.42)
             } else {
                 capsule(&card, x, y, lw, 17.0, "shelf-clear", base, hover)
             };
-            let r = if confirming { r.on_hover_text("再点一次清空置物架（文件本身不动）") } else { r.on_hover_text("清空置物架") };
+            let r = if confirming { r.on_hover_text("再点一次清空桌面架（文件本身不动）") } else { r.on_hover_text("清空桌面架") };
             bc.text(x + lw / 2.0, y + 12.0, label, size::SMALL, W::Regular, theme::WHITE, H::Center);
             if r.clicked() {
                 if confirming {
                     self.shelf.clear();
                     self.icons.clear();
                     self.shelf_born.clear();
-                    self.shelf_x.clear();
                     self.shelf_first = 0;
                     self.confirm_clear = None;
-                    self.say("置物架已清空（文件本身没动）");
+                    self.say("桌面架已清空（文件本身没动）");
                 } else {
                     self.confirm_clear = Some(self.t);
                 }
@@ -787,79 +829,78 @@ impl App {
                 ec.text(209.5, 108.0, "只记位置，不复制文件 · 点一下打开", size::TINY, W::Regular, theme::GRAY, H::Center);
             }
         } else {
-            self.shelf_row(&body, cmds);
+            self.draw_shelf_grid(&body, cmds);
         }
         if drag > 0.002 {
             self.drag_overlay(&c.faded(drag));
         }
     }
 
-    fn shelf_row(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
-        let n = self.shelf.items.len();
-        let slot = 68.0;
-        let center = 209.5;
-        let visible = n.min(5) as f32;
-        let scroll = self.shelf_scroll.pos;
-        let row = c.clipped(36.0, 28.0, 347.0, 100.0);
-        let dt = self.dt;
-        let items = self.shelf.items.clone();
-        self.icons.retain(&items);
-        self.shelf_x.retain(|p, _| items.contains(p));
-        for (i, p) in items.iter().enumerate() {
-            let target = center + (i as f32 - scroll - (visible - 1.0) / 2.0) * slot;
-            let born = self.shelf_born.get(p).copied();
-            let s = self.shelf_x.entry(p.clone()).or_insert_with(|| {
-                // 新放入的从右侧滑进来；启动时已有的直接就位
-                let start = if born.is_some() { target + slot * 0.9 } else { target };
-                Spring::new(start, 230.0, 0.9)
-            });
-            s.target = target;
-            s.step(dt);
-            let x = s.pos;
-            if x < 0.0 || x > 420.0 {
-                continue;
-            }
-            let appear = born.map(|b| smoothstep(0.0, 0.35, (self.t - b) as f32)).unwrap_or(1.0);
-            let edge = smoothstep(26.0, 60.0, x) * smoothstep(392.0, 358.0, x);
-            let a = appear * edge;
-            if a <= 0.01 {
-                continue;
-            }
-            let r = row.hit_drag(x - 31.0, 30.0, 62.0, 78.0, ("shelf", p));
-            let show_hint=self.shelf_menu_rect.is_none() && !r.context_menu_opened() && !r.secondary_clicked();
-            if show_hint {r.clone().on_hover_text(p.display().to_string());}
-            let (h, pr) = row.hover_t(&r);
-            let cc = row.faded(a).scaled(x, 66.0, 1.0 - 0.04 * pr);
+    fn draw_shelf_grid(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
+        let grid = self.shelf_grid();
+        let body = grid.body();
+        let scroll = self.shelf_scroll.pos.clamp(0.0, grid.max_first_row() as f32);
+        let first_row = scroll.floor() as usize;
+        let end_row = (scroll.ceil() as usize + grid.visible_rows).min(grid.rows);
+        let start = first_row * grid.columns;
+        let end = (end_row * grid.columns).min(self.shelf.items.len());
+        let visible = &self.shelf.items[start..end];
+        let mut remove_path = None;
+        let mut missing_file = false;
+        let row = c.clipped(body.left(), body.top(), body.width(), body.height());
+        let used_columns = grid.columns.min(self.shelf.items.len()).max(1);
+        let slot = (body.width() / used_columns as f32).min(108.0);
+        let left = body.center().x - slot * used_columns as f32 / 2.0;
+        for (offset, p) in visible.iter().enumerate() {
+            let i = start + offset;
+            let x = left + (0.5 + (i % grid.columns) as f32) * slot;
+            let y = body.top() + ((i / grid.columns) as f32 - scroll) * ShelfGrid::ROW_HEIGHT;
+            let appear = self.shelf_born.get(p)
+                .map_or(1.0, |at| smoothstep(0.0, 0.35, (self.t - at) as f32));
+            if appear <= 0.01 { continue; }
+            let width = slot - 4.0;
+            let r = row.hit_drag(x - width / 2.0, y, width, ShelfGrid::ROW_HEIGHT - 2.0, ("shelf", p));
+            let show_hint = self.shelf_menu_rect.is_none() && !r.context_menu_opened() && !r.secondary_clicked();
+            if show_hint { r.clone().on_hover_ui(|ui| { ui.label(p.display().to_string()); }); }
+            // 悬停动画按可见格复用，拖动、点击和菜单始终绑定到文件路径。
+            let motion = egui::Id::new(("shelf-slot", row.live, i % ShelfGrid::MAX_VISIBLE_ITEMS));
+            let ctx = c.ui.ctx();
+            let h = ctx.animate_bool_with_time(motion.with("hover"), row.live && r.hovered(), 0.14);
+            let press = ctx.animate_bool_with_time(motion.with("press"), row.live && r.is_pointer_button_down_on(), 0.07);
+            let cc = row.faded(appear).scaled(x, y + ShelfGrid::ROW_HEIGHT / 2.0, 1.0 - 0.04 * press);
             if h > 0.01 {
-                cc.fill(x - 31.0, 30.0, 62.0, 78.0, 10.0, Color32::from_white_alpha((16.0 * h) as u8));
+                cc.fill(x - width / 2.0, y, width, ShelfGrid::ROW_HEIGHT - 2.0, 12.0,
+                    Color32::from_white_alpha((20.0 * h) as u8));
             }
             let lift = -2.0 * h + (1.0 - appear) * 8.0;
-            self.file_icon_at(&cc, p, x, 52.0 + lift, 36.0);
-            let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            let name = cc.fit(&name, size::SMALL, W::Semibold, 60.0);
-            cc.text(x, 86.0, &name, size::SMALL, W::Semibold, theme::WHITE, H::Center);
-            let meta=self.icons.get(c.ui.ctx(),p).map(|preview|preview.metadata).unwrap_or_default();
-            cc.text(x, 99.0, &meta, size::TINY, W::Regular, theme::GRAY, H::Center);
-            if r.drag_started() && p.exists() {cmds.push(Cmd::DragFile(p.clone()));}
-            let remove=row.hit(x+15.0,30.0,17.0,18.0,("shelf-remove",p));
-            let remove_card=row.faded(a);
-            remove_card.circle(x+23.5,39.0,7.5,Color32::from_rgb(55,40,46));
-            paint::close(&remove_card,x+23.5,39.0,2.4,theme::WHITE);
-            let mut delete=remove.clicked();
-            if show_hint {remove.on_hover_text("从置物架移除，保留原文件");}
+            let preview = self.icons.get(ctx, p);
+            Self::file_icon_at(&cc, p, preview.as_ref(), x, y + 32.0 + lift, 48.0_f32.min(width - 4.0));
+            let name = p.file_name().unwrap_or(p.as_os_str()).to_string_lossy();
+            let name = cc.fit(&name, 12.5, W::Semibold, width - 2.0);
+            cc.text(x, y + 73.0, &name, 12.5, W::Semibold, theme::WHITE, H::Center);
+            if r.drag_started() && p.exists() { cmds.push(Cmd::DragFile(p.clone())); }
+            let mut delete = false;
             r.context_menu(|ui|{
                 if ui.button("打开").clicked(){if p.exists(){cmds.push(Cmd::Open(p.clone()));}ui.close_menu();}
                 if ui.button("在文件夹中显示").clicked(){cmds.push(Cmd::Reveal(p.clone()));ui.close_menu();}
                 if ui.button("复制完整路径").clicked(){cmds.push(Cmd::Copy(p.display().to_string()));ui.close_menu();}
-                if ui.button("从置物架移除").clicked(){delete=true;ui.close_menu();}
+                if ui.button("从桌面架移除").clicked(){delete=true;ui.close_menu();}
                 self.shelf_menu_rect=Some(egui::Frame::menu(ui.style()).widget_rect(ui.min_rect()));
             });
-            if delete { self.shelf.remove(p); self.icons.remove(p); self.shelf_x.remove(p); self.shelf_born.remove(p); self.shelf_first=self.shelf_first.min(self.shelf.items.len().saturating_sub(5)); }
-            else if r.clicked() { if p.exists(){cmds.push(Cmd::Open(p.clone()));} else {self.say("文件已移动或删除，可从置物架移除");} }
+            if delete { remove_path = Some(p.clone()); }
+            else if r.clicked() {
+                if p.exists() { cmds.push(Cmd::Open(p.clone())); } else { missing_file = true; }
+            }
         }
+        if let Some(p) = remove_path {
+            self.shelf.remove(&p);
+            self.icons.remove(&p);
+            self.shelf_born.remove(&p);
+            self.shelf_first = self.shelf_first.min(self.shelf_grid().max_first_row());
+        } else if missing_file { self.say("文件已移动或删除，可从桌面架移除"); }
     }
 
-    // ================= 剪贴板（置物架第二个分栏） =================
+    // ================= 剪贴板（桌面架第二个分栏） =================
     fn page_clipboard(&mut self, c: &Card, header: &Card, _env: &Env, _cmds: &mut Vec<Cmd>) {
         if !self.settings.clipboard_history {
             c.dashed(42.0, 32.0, 335.0, 91.0, 12.0, 1.2, Color32::from_gray(70), 0.0);
@@ -961,21 +1002,25 @@ impl App {
         }
     }
 
-    fn file_icon_at(&mut self, c: &Card, p: &std::path::Path, cx: f32, cy: f32, sz: f32) {
-        let tex=self.icons.get(c.ui.ctx(),p).and_then(|preview|preview.image);
-        if let Some(tex) = tex {
+    fn file_icon_at(c: &Card, p: &std::path::Path, preview: Option<&crate::icons::Preview>, cx: f32, cy: f32, sz: f32) {
+        if let Some(tex) = preview.and_then(|item| item.image.as_ref()) {
             let s = tex.size_vec2();
             let k = sz / s.x.max(s.y);
             let r = Rect::from_center_size(c.pos(cx, cy), s * k * c.s);
             c.painter.image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         } else {
-            paint::file_glyph(c, paint::file_kind(p), cx, cy, sz);
+            let kind = if preview.is_some_and(|item| item.is_dir) { paint::FileKind::Folder } else { paint::file_kind_from_extension(p) };
+            paint::file_glyph(c, kind, cx, cy, sz);
         }
     }
 
     /// 拖入遮罩：流动虚线框 + 跟随光标的柔光 + 上下轻跳的托盘图标。
     pub(crate) fn drag_overlay(&self, c: &Card) {
-        let (x, y, w, h) = (42.0, 31.0, 335.0, 93.0);
+        let grid = self.shelf_grid();
+        let (x, y, w, h) = if self.page == crate::app::SHELF_PAGE && self.shelf_tab == 0 && grid.rows > 0 {
+            let rect = grid.body();
+            (rect.left(), rect.top(), rect.width(), rect.height())
+        } else { (42.0, 31.0, 335.0, 93.0) };
         c.fill(x, y, w, h, 12.0, Color32::from_black_alpha(110));
         if let Some(p) = self.cursor_local {
             let px = p.x.clamp(x + 20.0, x + w - 20.0);
@@ -984,8 +1029,8 @@ impl App {
         }
         c.dashed(x, y, w, h, 12.0, 1.4, Color32::from_white_alpha(230), self.t as f32 * 14.0);
         let bob = ((self.t * 5.0).sin() as f32 * 0.5 + 0.5) * 3.0;
-        paint::tray(c, 209.5, 64.0, 30.0, bob, theme::WHITE, Color32::from_gray(90));
-        c.text(209.5, 98.0, "松手放进置物架", 12.0, W::Semibold, theme::WHITE, H::Center);
+        paint::tray(c, 209.5, y + h / 2.0 - 13.5, 30.0, bob, theme::WHITE, Color32::from_gray(90));
+        c.text(209.5, y + h / 2.0 + 20.5, "松手放进桌面架", 12.0, W::Semibold, theme::WHITE, H::Center);
     }
 
     // ================= 待办 =================

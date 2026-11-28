@@ -23,6 +23,11 @@ pub(super) enum BatteryProtocol {
     Vaxee4k,
     MchoseM7Ultra,
     MchoseA5ProMax,
+    AsusOmniKeyboard,
+    AsusStrixGo,
+    RapooVt9Pro,
+    RapooGen2,
+    AulaL5Ultra,
 }
 
 #[derive(Deserialize)]
@@ -134,6 +139,11 @@ impl ReceiverTable {
                 Some("vaxee-4k") => Some(BatteryProtocol::Vaxee4k),
                 Some("mchose-m7-ultra") => Some(BatteryProtocol::MchoseM7Ultra),
                 Some("mchose-a5-pro-max") => Some(BatteryProtocol::MchoseA5ProMax),
+                Some("asus-omni-keyboard") => Some(BatteryProtocol::AsusOmniKeyboard),
+                Some("asus-strix-go") => Some(BatteryProtocol::AsusStrixGo),
+                Some("rapoo-vt9-pro") => Some(BatteryProtocol::RapooVt9Pro),
+                Some("rapoo-gen2") => Some(BatteryProtocol::RapooGen2),
+                Some("aula-l5-ultra") => Some(BatteryProtocol::AulaL5Ultra),
                 Some(id)
                     if id.is_empty()
                         || id.len() > 32
@@ -330,6 +340,11 @@ mod tests {
             ("vaxee-4k", BatteryProtocol::Vaxee4k),
             ("mchose-m7-ultra", BatteryProtocol::MchoseM7Ultra),
             ("mchose-a5-pro-max", BatteryProtocol::MchoseA5ProMax),
+            ("asus-omni-keyboard", BatteryProtocol::AsusOmniKeyboard),
+            ("asus-strix-go", BatteryProtocol::AsusStrixGo),
+            ("rapoo-vt9-pro", BatteryProtocol::RapooVt9Pro),
+            ("rapoo-gen2", BatteryProtocol::RapooGen2),
+            ("aula-l5-ultra", BatteryProtocol::AulaL5Ultra),
         ] {
             let mut receiver = data.clone();
             receiver["receivers"][0]["battery_protocol"] = json!(name);

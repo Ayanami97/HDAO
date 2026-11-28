@@ -79,6 +79,155 @@ fn queue_note(host: &mut LocalPlugins, current: u64, note: &str) -> bool {
     )
 }
 
+const SPEAKERS: &str = "0123456789abcdef0123456789abcdef";
+const HEADPHONES: &str = "fedcba9876543210fedcba9876543210";
+
+// These fixtures exercise only dispatch. Never tick an accepted audio action:
+// selecting a real Windows playback endpoint is not part of automated tests.
+fn audio_host(fixture: &Fixture) -> Result<LocalPlugins> {
+    let mut host = fixture.host()?;
+    let mut manifest: Value = serde_json::from_str(MANIFEST)?;
+    manifest["capabilities"].as_array_mut().unwrap().push(json!("audio.output"));
+    manifest["permissions"]["audio.output"] = json!(true);
+    let record = host.records.get_mut(ID).unwrap();
+    record.package.as_mut().unwrap().manifest = Manifest::decode(&manifest.to_string())?;
+    record.audio_output_granted = true;
+    host.audio_outputs.insert(ID.into(), audio_output::Snapshot {
+        devices: vec![
+            audio_output::Device { id: SPEAKERS.into(), name: "扬声器".into(), is_default: true },
+            audio_output::Device { id: HEADPHONES.into(), name: "耳机".into(), is_default: false },
+        ],
+        error: None,
+    });
+    let status: PluginStatus = serde_json::from_value(json!({
+        "state": "idle", "label": "音频输出",
+        "actions": [{"id": format!("audio-{SPEAKERS}"), "label": "扬声器"}],
+        "items": [{"label": "耳机", "action": format!("audio-{HEADPHONES}")}],
+    }))?;
+    assert!(status.valid());
+    host.status.insert(ID.into(), Ok((revision(&host), status)));
+    Ok(host)
+}
+
+fn take_audio_token(host: &mut LocalPlugins) -> String {
+    match host.interactions.pop_call(ID) {
+        Call::AudioOutput { token } => token,
+        _ => panic!("设备点击必须排队宿主音频动作"),
+    }
+}
+
+#[test]
+fn audio_output_click_uses_displayed_stable_token_and_serial_queue() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut host = audio_host(&fixture)?;
+    let ctx = egui::Context::default();
+    let current = revision(&host);
+    assert!(!host.interactions.has_call(ID), "仅显示设备不会切换输出");
+    assert!(host.submit_action(&ctx, ID, current, ClickTarget::Button(0)));
+    assert!(!host.submit_action(&ctx, ID, current, ClickTarget::Item(0)), "等待回读时不能重复点击");
+    assert_eq!(take_audio_token(&mut host), SPEAKERS);
+    // Reordering the enumerated devices cannot redirect the displayed item.
+    host.audio_outputs.get_mut(ID).unwrap().devices.reverse();
+    assert!(host.submit_action(&ctx, ID, current, ClickTarget::Item(0)));
+    assert_eq!(take_audio_token(&mut host), HEADPHONES);
+    assert!(!host.interactions.has_call(ID));
+    Ok(())
+}
+
+#[test]
+fn audio_output_click_rejects_stale_removed_and_untrusted_tokens() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut host = audio_host(&fixture)?;
+    let ctx = egui::Context::default();
+    let current = revision(&host);
+    assert!(!host.submit_action(&ctx, ID, current + 1, ClickTarget::Button(0)));
+    host.audio_outputs.get_mut(ID).unwrap().devices.retain(|device| device.id != SPEAKERS);
+    assert!(!host.submit_action(&ctx, ID, current, ClickTarget::Button(0)));
+    host.audio_outputs.get_mut(ID).unwrap().error = Some("上次切换失败，请刷新确认".into());
+    assert!(!host.submit_action(&ctx, ID, current, ClickTarget::Item(0)));
+    host.audio_outputs.get_mut(ID).unwrap().error = None;
+    for invalid in ["0".to_owned(), HEADPHONES.to_uppercase(), "1".repeat(32)] {
+        host.status.get_mut(ID).unwrap().as_mut().unwrap().1.actions[0].id = format!("audio-{invalid}");
+        assert!(!host.submit_action(&ctx, ID, current, ClickTarget::Button(0)));
+        assert!(!host.interactions.has_call(ID), "无效宿主动作不能回落为脚本动作");
+    }
+    Ok(())
+}
+
+#[test]
+fn audio_output_click_requires_permission_and_revocation_discards_pending_action() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut host = audio_host(&fixture)?;
+    let ctx = egui::Context::default();
+    let current = revision(&host);
+    host.records.get_mut(ID).unwrap().audio_output_granted = false;
+    assert!(!host.submit_action(&ctx, ID, current, ClickTarget::Button(0)));
+    host.records.get_mut(ID).unwrap().audio_output_granted = true;
+    host.records.get_mut(ID).unwrap().package.as_mut().unwrap().manifest.permissions.remove("audio.output");
+    assert!(!host.submit_action(&ctx, ID, current, ClickTarget::Button(0)));
+    host.records.get_mut(ID).unwrap().package.as_mut().unwrap().manifest.permissions.insert("audio.output".into(), json!(true));
+    assert!(host.submit_action(&ctx, ID, current, ClickTarget::Button(0)));
+    host.set_audio_output_permission(ID, false)?;
+    assert!(!host.audio_output_permission_granted(ID));
+    assert!(!host.interactions.has_call(ID));
+    assert!(!host.audio_outputs.contains_key(ID));
+    assert!(!host.submit_action(&ctx, ID, current, ClickTarget::Button(0)));
+    Ok(())
+}
+
+#[test]
+fn audio_circle_click_requires_matching_visible_node_revision_and_device_grant() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut host = audio_host(&fixture)?;
+    let current = revision(&host);
+    let selected = format!("audio-{HEADPHONES}");
+    let canvas = Canvas::parse(json!({
+        "height": 110, "nodes": [{"group": [
+            {"id":"speaker", "circle":[90,48,33], "fill":"$card", "hit":{"action":selected}}
+        ]}]
+    }))?;
+    host.status.get_mut(ID).unwrap().as_mut().unwrap().1.canvas = Some(Arc::new(canvas));
+    let click = |action: &str| ClickTarget::Canvas(Hit::Action(action.to_owned()));
+    let ctx = egui::Context::default();
+    assert!(!host.submit_action(&ctx, ID, current, click(&format!("audio-{SPEAKERS}"))));
+    assert!(!host.submit_action(&ctx, ID, current + 1, click(&selected)));
+    assert!(host.submit_action(&ctx, ID, current, click(&selected)));
+    assert_eq!(take_audio_token(&mut host), HEADPHONES);
+    host.records.get_mut(ID).unwrap().audio_output_granted = false;
+    assert!(!host.submit_action(&ctx, ID, current, click(&selected)));
+    Ok(())
+}
+
+#[test]
+fn audio_prefixed_actions_without_audio_capability_remain_script_callbacks() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut host = fixture.host()?;
+    let ctx = egui::Context::default();
+    let current = revision(&host);
+    for id in ["audio-refresh".to_owned(), format!("audio-{SPEAKERS}")] {
+        host.status.get_mut(ID).unwrap().as_mut().unwrap().1.actions[0].id = id.clone();
+        assert!(host.submit_action(&ctx, ID, current, ClickTarget::Button(0)));
+        match host.interactions.pop_call(ID) {
+            Call::Action { id: action, .. } => assert_eq!(action, id),
+            _ => panic!("未声明新能力的普通按钮应继续调用脚本"),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn audio_output_host_call_refreshes_readback_and_cannot_be_requested_by_script_output() {
+    let mut input = json!({"audioOutputs": {"devices": []}});
+    assert_eq!(Call::AudioOutput { token: SPEAKERS.into() }.prepare(&mut input), "JSON.stringify(refresh(__input))");
+    assert!(input.get("action").is_none());
+    assert!(input.get("setDefaultAudioOutput").is_none());
+    for key in ["setDefaultAudioOutput", "audioOutputs", "audio_outputs"] {
+        let mut output = json!({"status": {"state": "idle", "label": "音频输出"}});
+        output[key] = json!(SPEAKERS);
+        assert!(serde_json::from_value::<Output>(output).is_err(), "脚本不能设置宿主字段 {key}");
+    }
+}
+
 #[test]
 fn canvas_action_dispatch_discards_the_previous_revision() -> Result<()> {
     let fixture = Fixture::new()?;

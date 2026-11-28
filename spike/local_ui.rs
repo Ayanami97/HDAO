@@ -598,7 +598,7 @@ const OWNERS: [(&str, &str); 8] = [
     ("pages", "页面管理"),
     ("status", "独立功能"),
     ("calendar", "日程"),
-    ("tasks", "待办与置物"),
+    ("tasks", "待办与桌面架"),
     ("quota", "AI 额度"),
     ("wireless", "无线设备"),
     ("mail", "邮箱"),
@@ -1156,6 +1156,7 @@ impl LocalPlugins {
             ui.add_space(14.0);
         }
         self.uninstall_dialog(ui);
+        self.audio_output_permission_dialog(ui);
         #[cfg(windows)]
         {
             ui.add_space(2.0);
@@ -1212,6 +1213,7 @@ impl LocalPlugins {
         let package = r.package.as_ref().unwrap();
         let manifest = &package.manifest;
         let material = manifest.is_material();
+        let audio_output = manifest.requests_audio_output();
         let appearance = manifest.appearance_kind();
         let owner_key = manifest.owner.clone();
         let retired = manifest.is_retired_lunar_preview();
@@ -1426,6 +1428,10 @@ impl LocalPlugins {
                         self.open_source_dialog(ui, id);
                         ui.close_menu();
                     }
+                    if audio_output && ui.button("管理音频输出权限").clicked() {
+                        self.request_audio_output_permission(ui, id);
+                        ui.close_menu();
+                    }
                     if (listed || runtime_error.is_some()) && ui.button("查看详情").clicked() {
                         market_browse_ui::select_detail(ui, id);
                         ui.close_menu();
@@ -1449,6 +1455,8 @@ impl LocalPlugins {
                         if self.request_material(ui, (!selected).then_some(id)) && !selected {
                             *jump = Some(SettingsNavigation::Tab(crate::extras::SETTINGS_TAB_APPEARANCE));
                         }
+                    } else if !on && audio_output && !self.audio_output_permission_granted(id) {
+                        self.request_audio_output_permission(ui, id);
                     } else {
                         self.notice = self
                             .enable(id, !on)

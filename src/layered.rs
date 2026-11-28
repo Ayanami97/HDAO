@@ -42,6 +42,65 @@ pub fn readback_delay(last: Option<std::time::Instant>, now: std::time::Instant,
     (elapsed < interval).then(|| interval - elapsed)
 }
 
+/// 分层窗口只接收本次显示期间发出的截图，GPU 忙时合并等待中的重绘。
+#[derive(Default)]
+pub struct FrameReadback {
+    pending: Option<eframe::egui::UserData>,
+    last: Option<std::time::Instant>,
+    dirty: bool,
+    interactive_pending: bool,
+}
+
+pub enum NextReadback {
+    Idle,
+    After(std::time::Duration),
+    Capture(eframe::egui::UserData),
+}
+
+impl FrameReadback {
+    pub fn is_cold(&self) -> bool { self.last.is_none() }
+
+    pub fn receive(&mut self, events: &[eframe::egui::Event]) -> Option<std::sync::Arc<eframe::egui::ColorImage>> {
+        use eframe::egui::{Event, ViewportId};
+        let pending = self.pending.as_ref()?;
+        let image = events.iter().find_map(|event| match event {
+            Event::Screenshot { viewport_id, user_data, image }
+                if *viewport_id == ViewportId::ROOT && user_data == pending => Some(image.clone()),
+            _ => None,
+        })?;
+        self.pending = None;
+        Some(image)
+    }
+
+    pub fn next(
+        &mut self, now: std::time::Instant, wanted: bool, interactive: bool,
+        pace: std::time::Duration, deadline: Option<std::time::Instant>,
+    ) -> NextReadback {
+        use eframe::egui::UserData;
+        self.dirty |= wanted;
+        self.interactive_pending |= wanted && interactive;
+        if !self.dirty { return NextReadback::Idle; }
+        // 窗口命令、GPU 回调和结果队列会依次持有同一个标识；交换链丢帧时只剩本地引用，
+        // 可以重试。仍在途的慢帧继续交付，并记住等待期间出现的新画面。
+        if self.pending.as_ref().and_then(|tag| tag.data.as_ref())
+            .is_some_and(|tag| std::sync::Arc::strong_count(tag) > 1) {
+            return NextReadback::After(std::time::Duration::from_millis(100));
+        }
+        if let Some(wait) = readback_delay(self.last, now, self.interactive_pending, pace) {
+            return NextReadback::After(wait);
+        }
+        let ticket = match deadline.or_else(|| self.interactive_pending.then_some(now)) {
+            Some(deadline) => UserData::new(eframe::InteractiveCapture(deadline)),
+            None => UserData::new(()),
+        };
+        self.pending = Some(ticket.clone());
+        self.last = Some(now);
+        self.dirty = false;
+        self.interactive_pending = false;
+        NextReadback::Capture(ticket)
+    }
+}
+
 /// 读回的画面里必须真的有透明像素（画布四角一定是透明的），否则说明这条路径读不到 alpha，
 /// 不能切到分层窗口（整块画布会变成黑底）。
 pub fn has_real_alpha(size: [usize; 2], rgba: &[u8]) -> bool {
@@ -322,6 +381,40 @@ impl Drop for Layered {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layered_readback_restores_desktop_without_delivering_the_hidden_session() {
+        use eframe::egui::{Color32, ColorImage, Event, ViewportId};
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let pace = Duration::from_secs(1);
+        let image = std::sync::Arc::new(ColorImage::new([1, 1], Color32::WHITE));
+        let reply = |user_data| Event::Screenshot { viewport_id: ViewportId::ROOT, user_data, image: image.clone() };
+        let mut queue = FrameReadback::default();
+        let NextReadback::Capture(old) = queue.next(now, true, false, pace, None) else { panic!() };
+        queue = FrameReadback::default(); // full-screen hide
+        assert!(queue.is_cold());
+        let NextReadback::Capture(fresh) = queue.next(now, true, true, pace, Some(now)) else { panic!() };
+        assert!(queue.receive(&[reply(old)]).is_none());
+        // 模拟桌面悬停的最后一帧：GPU 仍在回传旧内容，不能再塞入一张，不能漏掉展开后的内容。
+        assert!(matches!(queue.next(now, true, true, pace, Some(now)), NextReadback::After(_)));
+        assert!(queue.receive(&[reply(fresh)]).is_some());
+        let NextReadback::Capture(settled) = queue.next(now, false, false, pace, None) else {
+            panic!("刚完成的交互应立即补最后一帧，不能等一整个闲置周期")
+        };
+        assert!(queue.receive(&[reply(settled)]).is_some());
+        assert!(matches!(queue.next(now, false, false, pace, None), NextReadback::Idle));
+    }
+
+    #[test]
+    fn layered_readback_retries_a_request_discarded_by_the_swap_chain() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let mut queue = FrameReadback::default();
+        let NextReadback::Capture(skipped) = queue.next(now, true, true, Duration::ZERO, None) else { panic!() };
+        drop(skipped);
+        assert!(matches!(queue.next(now, true, true, Duration::ZERO, None), NextReadback::Capture(_)));
+    }
 
     #[test]
     fn ambient_animation_readback_is_paced_but_input_stays_full_rate() {

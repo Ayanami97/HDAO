@@ -1,0 +1,138 @@
+Peripheral battery additions: sources, limits and licenses
+=========================================================
+
+This notice supplements THIRD_PARTY_NOTICES.txt; keep both with redistributed
+source and binary packages. These additions do not bundle vendor drivers.
+
+PowerDock (jiazengp/powerdock)
+----------------------------
+https://github.com/jiazengp/powerdock
+Reviewed commit: ba147f329c71be189d7673abce177740f2fb2ac2
+Reference paths: src/adapters/hid_standard.rs,
+src/adapters/hid_standard/field.rs, src/adapters/hid_standard/discovery.rs,
+src/adapters/controllers.rs.
+Daozai paths: src/bt/standard_hid.rs and src/bt/controllers.rs.
+The descriptor qualification and battery-source separation design informed the
+independent implementation. Only absolute HID Generic Device Battery Strength
+(page 0x06, usage 0x20) Feature fields with logical range 0..100 are accepted.
+The program does not read generic keyboard, pointer or controller input reports.
+Windows XInput provides battery levels, not percentages. These are displayed as
+empty/low/medium/full, USB-powered or unknown; they are never converted to %.
+XInput slots and HID collections remain explicit separate routes, avoiding an
+unverified name-only merge with Bluetooth devices.
+
+MIT License
+Copyright (c) 2026 jiazengp
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+HaloBattery (HeyOkay/HaloBattery)
+--------------------------------
+https://github.com/HeyOkay/HaloBattery
+Reviewed commit: 3c2a07260ee0946879dbf4851939506ee20ef72f
+Source paths: providers/asus.py, providers/rapoo.py,
+tests/test_device_pr185_asus.py, tests/test_device_pr205_asus.py.
+Daozai paths: src/bt/usb_battery_protocols/asus.rs and rapoo.rs.
+Protocol frames, known product IDs, report offsets and voltage curve facts were
+adapted to the existing Rust USB transport and covered with decoder tests.
+
+ROG: OMNI 0B05:1ACE keyboards and 0B05:1AD0 Azoth 96 HE. A paired-device list
+must identify exactly one supported keyboard before reading its battery field.
+Supported paired keyboard PIDs: 1A85, 1B42, 1CF1, 1C25, 1AB0, 1B7A, 1B06;
+SpeedNova 1AD0 requires paired keyboard PID 1C12. Unknown/ambiguous pairs do not
+produce a guessed battery value. Strix Go 2.4 18D6/18D7 reports voltage: its
+coarse voltage-based result is explicitly marked approximate (approximately sign).
+Rapoo: VT9 Pro 24AE:185A and Gen-2 1413/4613/14A9/1924/4824 receive passive
+vendor battery status messages. No configuration commands are sent. Sleeping
+devices that do not send status remain unknown until a report arrives.
+Other ROG/Rapoo models are not claimed to work without matching protocol IDs.
+Logitech uses the existing HID++ 2 Unified Battery (0x1004) adapter on recognized
+receivers; a receiver must expose a reported percentage for a single device.
+Legacy/coarse battery-only devices and ambiguous multi-device receivers are
+left unknown rather than assigned invented percentages.
+
+MIT License
+Copyright (c) 2026 Halo Battery contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+AULA L5 Ultra: vendor protocol interoperability
+-----------------------------------------------
+Official driver entry: https://www.aulacn.com/index/index/webdriver
+Official WebHID driver: https://hub.aulacn.com/mouse/keySet
+Inspected public files on 2026-11-27:
+https://hub.aulacn.com/assets/index-iZ0-Eypr.js
+SHA256 EBC577C19FA1A9A3AE9135B46B3D31E3F618B941FECE1E0E726C9215090321A5
+https://hub.aulacn.com/assets/DTO5_nQ1.js
+SHA256 760C45528A950B748443086501D2432CC4F1300697A0E131823110BE2769C732
+
+Daozai src/bt/usb_battery_protocols/aula.rs is independently written Rust,
+using only the protocol facts needed to read battery status. No vendor script,
+artwork, firmware or driver code is copied into or bundled with Daozai.
+The official configuration identifies receiver VID/PID 38A6:2F1A and vendor
+collection FFA8:0002; mouse PID 2F0C is named AULA-L5 Ultra. The local receiver's
+directional HID value capabilities declare input report ID 0A and output 0B,
+64 bytes including ID. The web SDK sends 0B. Windows' report initializer on
+this device incorrectly accepts the input ID for output, so collection matching
+uses the directional value/button capabilities instead of initialization alone.
+This adapter uses these verified IDs on the exact vendor collection, with the
+vendor-documented payload commands:
+read-only IsConnectMouse (D0), DevGetMouseConfigExt (A0,00) and DevGetInfo
+(81,00) commands. The paired mouse VID/PID must be 38A6:2F0C, since 2F1A is
+a shared receiver ID. A successful info
+response has command/length/status, then charging/percentage/full at payload
+offsets 13/14/15. A disconnected mouse, invalid flags, malformed response or
+out-of-range percentage is not shown as a valid sample. No profile, DPI,
+pairing, firmware or lighting commands are used.
+The vendor's battery-change input message (80, type 04) is also parsed on the
+same vendor collection as a passive fallback after paired identity is verified;
+standard mouse/key input is never consumed. The supported paired device ID is
+38A6:2F0C. Its 64-byte info reply contains command 81, payload length 47 and
+success status 00. The displayed percentage comes from the device's reply.
+
+MelGeek CENTAURI80 EV 3854:040A
+------------------------------
+Identified using the Windows USB product ID and wired connection.
+It is displayed as USB wired / battery not applicable. There is
+no battery protocol polling for this device and no synthetic 100% reading.
+
+Windows API references
+----------------------
+https://learn.microsoft.com/windows/win32/api/xinput/nf-xinput-xinputgetbatteryinformation
+https://learn.microsoft.com/windows/win32/api/xinput/ns-xinput-xinput_battery_information
+https://learn.microsoft.com/uwp/api/windows.devices.humaninterfacedevice.hiddevice
+https://learn.microsoft.com/windows-hardware/drivers/ddi/hidpi/nf-hidpi-hidp_getusagevalue
+https://learn.microsoft.com/windows-hardware/drivers/ddi/hidpi/nf-hidpi-hidp_getvaluecaps
+https://learn.microsoft.com/windows-hardware/drivers/ddi/hidpi/nf-hidpi-hidp_getbuttoncaps

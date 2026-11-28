@@ -14,12 +14,13 @@ use eframe::egui::{Color32, Pos2, Rect, Vec2};
 
 /// 侧边停靠时的透明画布（窗口）大小，逻辑点。
 pub const SIDE_W: f32 = 500.0;
-pub const SIDE_H: f32 = 600.0;
+// 最靠边的收起锚点离屏幕端点 150；向屏内展开时，窗口仍能容下约 490 点的整张卡片及阴影。
+pub const SIDE_H: f32 = 720.0;
 /// 收起时竖向胶囊的厚度。
 pub const SIDE_BAR_W: f32 = 36.0;
 #[cfg(feature="sdk-js")]
 const PINNED_HEIGHT: f32 = 42.0;
-/// 岛体中心能离开屏幕竖直中线的预留：展开面板（最高约 236）与肩部、阴影留在屏幕内。
+/// 收起锚点到屏幕上下边缘的最小距离。
 pub const SIDE_HALF_EXTENT: f32 = 150.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -81,27 +82,37 @@ impl App {
     }
 
     /// 宽 `w`、高 `h` 的岛体在画布 `win` 里的位置：上下停靠水平居中贴边，
-    /// 左右停靠贴边、竖直居中。
+    /// 左右停靠以收起锚点为中心，高面板在屏幕两端向内展开。
     pub(crate) fn island_rect(&self, win: Rect, w: f32, h: f32) -> Rect {
         let gap = self.side_gap();
         match self.dock() {
             Dock::Top => Rect::from_min_size(Pos2::new(win.center().x - w / 2.0, win.top() + gap), Vec2::new(w, h)),
             Dock::Bottom => Rect::from_min_size(Pos2::new(win.center().x - w / 2.0, win.bottom() - gap - h), Vec2::new(w, h)),
-            Dock::Left => Rect::from_min_size(Pos2::new(win.left() + gap, win.center().y - h / 2.0), Vec2::new(w, h)),
-            Dock::Right => Rect::from_min_size(Pos2::new(win.right() - gap - w, win.center().y - h / 2.0), Vec2::new(w, h)),
+            dock @ (Dock::Left | Dock::Right) => {
+                let x = if dock == Dock::Left { win.left() + gap } else { win.right() - gap - w };
+                let bounds = self.screen.map_or(win, |screen| screen.intersect(win));
+                let centered = win.center().y - h / 2.0;
+                let top = if bounds.is_positive() {
+                    let slack = (bounds.height() - h).max(0.0);
+                    let margin = (slack / 2.0).min(8.0);
+                    centered.clamp(bounds.top() + margin, bounds.top() + (slack - margin))
+                } else { centered };
+                Rect::from_min_size(Pos2::new(x, top), Vec2::new(w, h))
+            }
         }
     }
 
     /// 展开面板（页面内容）的左上角。
     pub(crate) fn content_origin(&self, win: Rect) -> Pos2 {
         let height=if self.dock()==Dock::Bottom {self.h.pos}else{self.page_height.pos};
-        self.island_rect(win, PW, height).min
+        let rect = self.island_rect(win, self.expanded_width(), height);
+        Pos2::new(rect.center().x - PW / 2.0, rect.top())
     }
 
     /// 侧边停靠的命中区域：收起时是胶囊外扩几点并一直延伸到屏幕边缘，展开时是整个面板。
     pub(crate) fn side_hit_rect(&self, win: Rect, p: f32, page_height: f32) -> Rect {
         let rect = if p > 0.04 || self.open {
-            self.island_rect(win, PW, page_height).expand2(Vec2::new(4.0, 2.0))
+            self.island_rect(win, self.expanded_width(), page_height).expand2(Vec2::new(4.0, 2.0))
         } else {
             let (w, h) = (self.w.pos, self.h.pos);
             self.island_rect(win, w, h).expand2(Vec2::new(4.0, 6.0))

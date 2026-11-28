@@ -672,7 +672,7 @@ pub fn note(c: &Card, cx: f32, cy: f32, size: f32, color: Color32) {
 
 /// 底部快捷切换使用适合小尺寸的单色图标。
 pub(crate) fn page_shortcut_icon(c: &Card, page: usize, x: f32, y: f32, color: Color32) {
-    use crate::app::{BLUETOOTH_PAGE, CALENDAR_PAGE, FOCUS_PAGE, MAIL_PAGE, MUSIC_PAGE, PERFORMANCE_PAGE, QUOTA_PAGE, SHELF_PAGE, TODO_PAGE, WATER_PAGE, WEATHER_PAGE};
+    use crate::app::{BLUETOOTH_PAGE, CALENDAR_PAGE, FOCUS_PAGE, MAIL_PAGE, MIHOME_PAGE, MUSIC_PAGE, PERFORMANCE_PAGE, QUOTA_PAGE, SHELF_PAGE, TODO_PAGE, WATER_PAGE, WEATHER_PAGE};
 
     let c = c.shifted(x, y);
     let stroke = 1.15;
@@ -730,6 +730,14 @@ pub(crate) fn page_shortcut_icon(c: &Card, page: usize, x: f32, y: f32, color: C
         BLUETOOTH_PAGE => {
             path(&[(0.0, -6.0), (4.0, -2.9), (-3.8, 3.2)]);
             path(&[(0.0, -6.0), (0.0, 6.0), (4.0, 2.9), (-3.8, -3.2)]);
+        }
+        MIHOME_PAGE => {
+            path(&[(-6.0,-0.5),(0.0,-5.5),(6.0,-0.5)]);
+            path(&[(-4.6,-1.5),(-4.6,5.0),(-1.5,5.0),(-1.5,1.2),(1.5,1.2),(1.5,5.0),(4.6,5.0),(4.6,-1.5)]);
+        }
+        crate::app::CLASH_PAGE => {
+            path(&[(-5.5,-2.5),(5.5,-2.5),(2.0,-5.5)]);
+            path(&[(5.5,2.5),(-5.5,2.5),(-2.0,5.5)]);
         }
         _ => outline(-5.5, -4.5, 11.0, 9.0),
     }
@@ -938,9 +946,10 @@ pub enum FileKind {
 }
 
 pub fn file_kind(p: &std::path::Path) -> FileKind {
-    if p.is_dir() {
-        return FileKind::Folder;
-    }
+    if p.is_dir() { FileKind::Folder } else { file_kind_from_extension(p) }
+}
+
+pub(crate) fn file_kind_from_extension(p: &std::path::Path) -> FileKind {
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     match ext.as_str() {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "heic" | "svg" => FileKind::Image,

@@ -1,23 +1,8 @@
 //! 连续切歌后保留的堆内存应有界，字体预热和单帧临时分配不计入增长。
-use std::{alloc::{GlobalAlloc,Layout,System},sync::atomic::{AtomicUsize,Ordering}};
+#[path = "support/heap.rs"]
+mod heap;
 use daozai::app::{App,Env,Options,WIN_W,WIN_H};
 use eframe::egui;
-
-struct CountingAllocator;
-static LIVE:AtomicUsize=AtomicUsize::new(0);
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self,layout:Layout)->*mut u8 {
-        let ptr=System.alloc(layout);if !ptr.is_null(){LIVE.fetch_add(layout.size(),Ordering::Relaxed);}ptr
-    }
-    unsafe fn dealloc(&self,ptr:*mut u8,layout:Layout){System.dealloc(ptr,layout);LIVE.fetch_sub(layout.size(),Ordering::Relaxed);}
-    unsafe fn realloc(&self,ptr:*mut u8,old:Layout,size:usize)->*mut u8 {
-        let next=System.realloc(ptr,old,size);
-        if !next.is_null(){if size>=old.size(){LIVE.fetch_add(size-old.size(),Ordering::Relaxed);}else{LIVE.fetch_sub(old.size()-size,Ordering::Relaxed);}}
-        next
-    }
-}
-#[global_allocator]
-static ALLOCATOR:CountingAllocator=CountingAllocator;
 
 #[test]
 fn changing_songs_does_not_retain_per_song_animation_state(){
@@ -43,9 +28,9 @@ fn changing_songs_does_not_retain_per_song_animation_state(){
         draw(&ctx,&mut app,&mut env);
         app.set_lyrics(&env.media.title,"测试",120.0,lyrics.clone());
         draw(&ctx,&mut app,&mut env);
-        if song==999{baseline=LIVE.load(Ordering::Relaxed);}
+        if song==999{baseline=heap::live_bytes();}
     }
-    let retained=LIVE.load(Ordering::Relaxed).saturating_sub(baseline);
+    let retained=heap::live_bytes().saturating_sub(baseline);
     println!("展开={expanded}，切换额外 12000 首歌曲后，新增保留堆内存：{retained} 字节");
     assert!(retained<128*1024,"历史歌曲的动画状态持续累积：新增 {retained} 字节");
     }

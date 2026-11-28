@@ -12,6 +12,7 @@ const MAX_NODES: usize = 1500;
 const MAX_DEPTH: usize = 8;
 const MAX_PATH_COMMANDS: usize = 4000;
 const MAX_TEXT: usize = 2000;
+pub(crate) const MAX_HEIGHT: f32 = 360.0;
 const COORD_LIMIT: f32 = 2000.0;
 
 pub(crate) type Point = [Num; 2];
@@ -37,7 +38,7 @@ impl Canvas {
     pub(crate) fn parse(value: serde_json::Value) -> Result<Self, String> {
         let raw: RawCanvas =
             serde_json::from_value(value).map_err(|error| format!("画布格式有误（{error}）"))?;
-        if !(40.0..=360.0).contains(&raw.height) {
+        if !(40.0..=MAX_HEIGHT).contains(&raw.height) {
             return Err("画布高度必须在 40 到 360 之间".into());
         }
         Self::parse_nodes(raw, false)

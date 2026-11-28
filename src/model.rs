@@ -303,6 +303,8 @@ pub(crate) fn ordered_pages<'a>(
     )
 }
 
+pub(crate) const MAX_HEADER_SHORTCUTS: usize = 5;
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub display_id: String,
@@ -310,6 +312,8 @@ pub struct Settings {
     pub skin: Skin,
     pub island_shape: IslandShape,
     pub glass_blur: bool,
+    /// 参考 wisland 的悬停、收合和拖动回弹；由本机 Rust 动效引擎执行。
+    pub wisland_motion: bool,
     pub island_size: u32,
     pub island_offset: i32,
     /// OLED 像素偏移：岛体收起静止时沿停靠边缓慢移动几个像素，减轻 OLED 静态显示留下的痕迹。
@@ -323,11 +327,13 @@ pub struct Settings {
     pub browser_minimal: bool,
     pub avoid_browsers: bool,
     pub avoid_apps: Vec<(String,String)>,
-    pub visible_pages: [bool; 11],
-    pub hidden_settings_pages: [bool; 11],
-    pub page_order: [usize; 11],
+    pub visible_pages: [bool; 13],
+    pub hidden_settings_pages: [bool; 13],
+    pub page_order: [usize; 13],
     // 以插件 ID 保存位置。数字表示该插件前面的内置页面数量。
     pub(crate) plugin_page_order: Vec<(String, usize)>,
+    /// 展开顶栏的固定跳转。内置页用功能键，插件用 plugin:<ID>，停用时保留原位置。
+    pub(crate) header_shortcuts: Vec<String>,
     pub show_page_shortcuts: bool,
     pub hide_page_arrows: bool,
     pub show_clock: bool,
@@ -405,6 +411,7 @@ pub struct Settings {
     pub calendar_prompt: bool,
     pub calendar_auto_sync: bool,
     /// 记录最近复制的文字（最近记录与固定条目均在本机保存）。
+    pub shelf_columns: usize,
     pub clipboard_history: bool,
     /// 天气页要看的城市；留空表示按网络出口自动定位。
     pub weather_city: String,
@@ -420,7 +427,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { display_id: String::new(), skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,true,false,true], hidden_settings_pages: [false; 11], page_order: [0,1,2,3,4,5,6,7,8,9,10], plugin_page_order: Vec::new(), show_page_shortcuts: true, hide_page_arrows: false, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: 7, performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, wechat_wake_method:Default::default(), wechat_wake_shortcut:String::new(), qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, hide_fullscreen: true, exclude_from_capture: false, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
+        Self { display_id: String::new(), skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, wisland_motion: false, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,true,false,true,true,true], hidden_settings_pages: [false; 13], page_order: [0,1,2,3,4,5,6,7,8,9,10,11,12], plugin_page_order: Vec::new(), header_shortcuts: Vec::new(), show_page_shortcuts: true, hide_page_arrows: false, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: 7, performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, wechat_wake_method:Default::default(), wechat_wake_shortcut:String::new(), qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, hide_fullscreen: true, exclude_from_capture: false, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, shelf_columns: 4, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
     }
 }
 
@@ -466,6 +473,7 @@ impl Settings {
                 "island_shape" => s.island_shape = IslandShape::parse(&v),
                 "dock" => s.dock = Dock::parse(&v),
                 "glass_blur" => s.glass_blur = v != "0",
+                "wisland_motion" => s.wisland_motion = v == "1",
                 "island_size" => s.island_size = island_size_value(v.parse::<u32>().unwrap_or(100)),
                 "island_offset" => s.island_offset = v.parse::<i32>().unwrap_or(0).clamp(-ISLAND_OFFSET_MAX, ISLAND_OFFSET_MAX),
                 "oled_shift" => s.oled_shift = v != "0",
@@ -483,6 +491,18 @@ impl Settings {
                     if crate::bar_layout::valid_order(&order){s.resident_order=order;}
                 }
                 "show_page_shortcuts" => s.show_page_shortcuts = v == "1",
+                "header_shortcuts" => {
+                    let keys: Vec<String> = serde_json::from_str(&v).unwrap_or_default();
+                    s.header_shortcuts.clear();
+                    for key in keys {
+                        let known = crate::app::PAGE_SHORTCUT_KEYS.contains(&key.as_str())
+                            || key.strip_prefix("plugin:").is_some_and(|id| !id.is_empty() && id.len() <= 64);
+                        if known && !s.header_shortcuts.contains(&key) {
+                            s.header_shortcuts.push(key);
+                            if s.header_shortcuts.len() == MAX_HEADER_SHORTCUTS { break; }
+                        }
+                    }
+                }
                 "hide_page_arrows" => s.hide_page_arrows = v == "1",
                 "page_order" => {
                     if let Ok(order)=v.split(',').map(str::parse::<usize>).collect::<Result<Vec<_>,_>>() {
@@ -508,7 +528,7 @@ impl Settings {
                 "performance_bar" => s.performance_bar = crate::performance::BarStyle::parse(&v),
                 "performance_metrics" => s.performance_metrics = v.parse::<u16>().unwrap_or(s.performance_metrics) & 0x1ff,
                 "performance_view" => s.performance_view = crate::performance::View::parse(&v),
-                "visible_pages" if (6..=11).contains(&v.len()) && v.bytes().all(|b| b==b'0' || b==b'1') => {
+                "visible_pages" if (6..=s.visible_pages.len()).contains(&v.len()) && v.bytes().all(|b| b==b'0' || b==b'1') => {
                     for (enabled,value) in s.visible_pages.iter_mut().zip(v.bytes()) { *enabled=value==b'1'; }
                     for enabled in s.visible_pages[..9].iter_mut().skip(v.len()){*enabled=v.bytes().any(|b|b==b'1');}
                 }
@@ -568,6 +588,7 @@ impl Settings {
                 "mail_ics" => s.mail_ics = match v.parse::<u32>().unwrap_or(15) { 5 => 5, 30 => 30, _ => 15 },
                 "calendar_prompt" => s.calendar_prompt = v != "0",
                 "calendar_auto_sync" => s.calendar_auto_sync = v != "0",
+                "shelf_columns" => s.shelf_columns = v.parse::<usize>().unwrap_or(4).clamp(2, 6),
                 "clipboard_history" => s.clipboard_history = v != "0",
                 "weather_city" => s.weather_city = v.trim().to_string(),
                 "weather_position" => s.weather_position=serde_json::from_str::<Option<crate::weather::Position>>(&v).ok().flatten().filter(|p|p.valid()),
@@ -598,6 +619,7 @@ impl Settings {
                 ("island_shape".into(),self.island_shape.key().into()),
                 ("dock".into(),self.dock.key().into()),
                 ("glass_blur".into(),(self.glass_blur as u8).to_string()),
+                ("wisland_motion".into(),(self.wisland_motion as u8).to_string()),
                 ("island_size".into(),island_size_value(self.island_size).to_string()),
                 ("island_offset".into(),self.island_offset.clamp(-ISLAND_OFFSET_MAX,ISLAND_OFFSET_MAX).to_string()),
                 ("oled_shift".into(),(self.oled_shift as u8).to_string()),
@@ -612,6 +634,7 @@ impl Settings {
                 ("page_order".into(),self.page_order.iter().map(usize::to_string).collect::<Vec<_>>().join(",")),
                 ("plugin_page_order".into(),serde_json::to_string(&self.plugin_page_order).unwrap_or_default()),
                 ("show_page_shortcuts".into(), (self.show_page_shortcuts as u8).to_string()),
+                ("header_shortcuts".into(), serde_json::to_string(&self.header_shortcuts).unwrap()),
                 ("hide_page_arrows".into(), (self.hide_page_arrows as u8).to_string()),
                 ("show_performance".into(),u8::from(self.show_performance).to_string()),
                 ("performance_bar".into(),self.performance_bar.key().into()),
@@ -674,6 +697,7 @@ impl Settings {
                 ("ignored_mail_events".into(), serde_json::to_string(&self.ignored_mail_events).unwrap()),
                 ("calendar_prompt".into(), (self.calendar_prompt as u8).to_string()),
                 ("calendar_auto_sync".into(), (self.calendar_auto_sync as u8).to_string()),
+                ("shelf_columns".into(), self.shelf_columns.to_string()),
                 ("clipboard_history".into(), (self.clipboard_history as u8).to_string()),
                 ("weather_city".into(), self.weather_city.clone()),
                 ("weather_position".into(), serde_json::to_string(&self.weather_position).unwrap()),
@@ -988,36 +1012,63 @@ impl Shelf {
     pub fn load() -> Self {
         let mut s = Self::default();
         if let Ok(text) = fs::read_to_string(config_dir().join("shelf.txt")) {
-            for line in text.lines() {
-                let p = PathBuf::from(line.trim());
-                if !line.trim().is_empty() && !s.items.contains(&p) {
-                    s.items.push(p);
+            let mut seen = std::collections::HashSet::new();
+            for path in text.lines().map(str::trim).filter(|line| !line.is_empty()).map(Path::new) {
+                if seen.insert(path) {
+                    s.items.push(path.to_owned());
                 }
             }
         }
         s
     }
 
-    pub fn save(&self) {
-        let body: String = self
-            .items
-            .iter()
-            .map(|p| format!("{}\n", p.display()))
-            .collect();
+    fn persist(&self) -> std::io::Result<()> {
+        use std::fmt::Write;
+        let mut body = String::new();
+        for path in &self.items {
+            writeln!(body, "{}", path.display()).expect("writing to a String");
+        }
         let path = config_dir().join("shelf.txt");
         if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+            fs::create_dir_all(parent)?;
         }
-        let _ = atomic_write(&path, body.as_bytes());
+        atomic_write(&path, body.as_bytes())
+    }
+
+    pub fn save(&self) {
+        let _ = self.persist();
+    }
+
+    /// 按拖入顺序记录路径，一批只写一次；失败时允许原样重试。
+    pub(crate) fn add_many(&mut self, files: Vec<PathBuf>) -> std::io::Result<(usize, usize)> {
+        let start = self.items.len();
+        let mut duplicates = 0;
+        let mut missing = 0;
+        let mut known: std::collections::HashSet<_> = self.items.iter().cloned().collect();
+        for path in files {
+            if !path.exists() {
+                missing += 1;
+            } else if known.insert(path.clone()) {
+                self.items.push(path);
+            } else {
+                duplicates += 1;
+            }
+        }
+        if self.items.len() > start {
+            if let Err(error) = self.persist() {
+                self.items.truncate(start);
+                return Err(error);
+            }
+        }
+        Ok((duplicates, missing))
     }
 
     /// 原工具的做法：记录文件所在位置，不复制文件本体（官网说明
     /// "the shelf remembers where your files live"）。
     pub fn add(&mut self, src: &Path) -> std::io::Result<()> {
-        if !src.exists() { return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "文件不存在")); }
-        if !self.items.iter().any(|p| p == src) {
-            self.items.push(src.to_path_buf());
-            self.save();
+        let (_, missing) = self.add_many(vec![src.to_owned()])?;
+        if missing > 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "文件不存在"));
         }
         Ok(())
     }

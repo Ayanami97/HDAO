@@ -1,4 +1,4 @@
-﻿param([Parameter(Mandatory=$true)][string]$NsisCompiler)
+﻿param([Parameter(Mandatory=$true)][string]$NsisCompiler, [string]$SourceExecutable)
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
 $id = 'DaozaiSetupTest' + [Guid]::NewGuid().ToString('N')
@@ -9,13 +9,19 @@ $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\' + $id
 $data = Join-Path $env:APPDATA $id
 New-Item -ItemType Directory -Path $root -Force | Out-Null
 $sentinel = Join-Path $data 'settings.txt'
-$source = Join-Path $root 'fixture.cs'
-'class Fixture { static void Main() { } }' | Set-Content -LiteralPath $source
-$fixture = Join-Path $root 'fixture.exe'
-& (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe') /nologo /target:winexe "/out:$fixture" $source
-if ($LASTEXITCODE -ne 0) { throw '测试程序编译失败' }
+if ($SourceExecutable) {
+    $fixture = (Get-Item -LiteralPath $SourceExecutable).FullName
+} else {
+    $source = Join-Path $root 'fixture.cs'
+    'class Fixture { static void Main() { } }' | Set-Content -LiteralPath $source
+    $fixture = Join-Path $root 'fixture.exe'
+    & (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe') /nologo /target:winexe "/out:$fixture" $source
+    if ($LASTEXITCODE -ne 0) { throw '测试程序编译失败' }
+}
 $setup = Join-Path $root 'Daozai-TestInstaller.exe'
-& $NsisCompiler /V2 /WX "/DAPP_ID=$id" "/DAPP_NAME=$name" /DAPP_VERSION=9.8.7 "/DPROJECT_DIR=$project" "/DSOURCE_EXE=$fixture" "/DOUTPUT_FILE=$setup" (Join-Path $project 'installer\setup.nsi')
+$bundleInclude = Join-Path $root 'bundle.nsh'
+& (Join-Path $project 'installer\write-bundle-include.ps1') -OutputPath $bundleInclude
+& $NsisCompiler /V2 /WX "/DBUNDLE_INCLUDE=$bundleInclude" "/DAPP_ID=$id" "/DAPP_NAME=$name" /DAPP_VERSION=9.8.7 "/DPROJECT_DIR=$project" "/DSOURCE_EXE=$fixture" "/DOUTPUT_FILE=$setup" (Join-Path $project 'installer\setup.nsi')
 if ($LASTEXITCODE -ne 0) { throw '测试安装器编译失败' }
 New-Item -ItemType Directory -Path $data -Force | Out-Null
 Set-Content -LiteralPath $sentinel -Value 'keep-user-data'
@@ -56,7 +62,15 @@ function Assert-Installed {
 try {
     Run-Setup
     Assert-Installed
-    Write-Output '通过：首次安装、含空格路径、快捷方式和卸载注册'
+    foreach ($file in (Get-Content -LiteralPath (Join-Path $project 'installer\bundle-files.txt') -Encoding UTF8)) {
+        if ((Get-FileHash -LiteralPath (Join-Path $installed $file)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $project $file)).Hash) { throw "安装文件不一致：$file" }
+    }
+    $guideLink = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\${name}音频插件说明.lnk"
+    $guideProbe = Join-Path $root 'guide.lnk'
+    Copy-Item -LiteralPath $guideLink -Destination $guideProbe
+    $actualGuide = (New-Object -ComObject WScript.Shell).CreateShortcut($guideProbe).TargetPath
+    if ($actualGuide -ne (Join-Path $installed 'plugins\音频插件使用说明.txt')) { throw '音频插件说明快捷方式目标不正确' }
+    Write-Output '通过：首次安装、含空格路径、快捷方式、卸载注册、附带插件与许可文件'
     Set-Content -LiteralPath (Join-Path $installed 'daozai.exe') -Value 'previous-version'
     Set-Content -LiteralPath (Join-Path $installed 'uninstall.ps1') -Value 'previous-uninstaller'
     Set-ItemProperty -LiteralPath $key -Name UninstallString -Value 'powershell.exe legacy-uninstall.ps1'
@@ -83,12 +97,15 @@ try {
     Run-Setup -Options @('/AUTOSTART=1')
     Assert-Installed -AutoStart $true
     Set-Content -LiteralPath (Join-Path $installed 'user-file.txt') -Value 'keep-extra-file'
+    $extraPluginFile = Join-Path $installed 'plugins\genghao.sound\user-notes.txt'
+    Set-Content -LiteralPath $extraPluginFile -Value 'keep-extra-plugin-file'
     # 使用原安装路径运行原生卸载器，只操作本测试的独立产品标识。
     $process = Start-Process -FilePath (Join-Path $installed 'Uninstall.exe') -ArgumentList @('/S',"_?=$installed") -WindowStyle Hidden -PassThru
     if (-not $process.WaitForExit(30000) -or $process.ExitCode -ne 0) { throw '卸载失败或超时' }
     if ((Test-Path -LiteralPath $key) -or (Test-Path -LiteralPath (Join-Path $installed 'daozai.exe'))) { throw '卸载残留程序或注册信息' }
     if ((Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).$id) { throw '卸载残留自启项' }
     if (-not (Test-Path -LiteralPath (Join-Path $installed 'user-file.txt'))) { throw '卸载误删额外文件' }
+    if (-not (Test-Path -LiteralPath $extraPluginFile) -or (Test-Path -LiteralPath $guideLink)) { throw '卸载未正确保留插件附属文件或清理说明快捷方式' }
     if ((Get-Content -LiteralPath $sentinel -Raw).Trim() -ne 'keep-user-data') { throw '卸载误删用户数据' }
     Write-Output '通过：原生卸载、保留用户数据和额外文件'
     # 选了装着其他软件的共享文件夹：自动装进其中的专用子文件夹，登记大小只算岛仔自己的文件。

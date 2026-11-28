@@ -131,7 +131,7 @@ struct Preview {
 impl eframe::App for Preview {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("岛仔 · 待办与置物");
+            ui.heading("岛仔 · 待办与桌面架");
             let (rect, _) = ui.allocate_exact_size(egui::vec2(419., 125.), egui::Sense::hover());
             ui.painter().rect_filled(rect, 15., egui::Color32::BLACK);
             let card = Card::new(ui, rect.min, rect);

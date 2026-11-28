@@ -108,6 +108,7 @@
           "storage",
           "timer",
           "action",
+          "audio.output",
           "event",
           "notice",
           "network",
@@ -282,6 +283,10 @@
     "permissions": {
       "type": "object",
       "properties": {
+        "audio.output": {
+          "const": true,
+          "description": "经用户授权后读取可用播放设备及默认设备；只有点击当前显示的设备按钮才切换 Windows 默认播放输出，不修改通信默认设备。"
+        },
         "source.read": {
           "enum": ["file", "loopback", "https"],
           "description": "Windows 试用版 JS 插件的单一只读来源，由用户在安装后授权本地文件、本机 HTTP 或白名单内的 HTTPS 地址。"
@@ -783,6 +788,21 @@
   },
   "allOf": [
     {
+      "if": {"anyOf": [
+        {"properties": {"capabilities": {"contains": {"const": "audio.output"}}}},
+        {"properties": {"permissions": {"required": ["audio.output"]}}}
+      ]},
+      "then": {"properties": {
+        "runtime": {"const": "js"},
+        "capabilities": {"allOf": [
+          {"contains": {"const": "audio.output"}},
+          {"contains": {"const": "status.page"}},
+          {"contains": {"const": "action"}}
+        ]},
+        "permissions": {"required": ["audio.output"], "properties": {"audio.output": {"const": true}}}
+      }}
+    },
+    {
       "if": {
         "properties": {"permissions": {
           "required": ["source.read"],
@@ -791,7 +811,10 @@
       },
       "then": {
         "required": ["network"],
-        "properties": {"runtime": {"const": "js"}, "permissions": {"maxProperties": 1}}
+        "properties": {
+          "runtime": {"const": "js"},
+          "permissions": {"maxProperties": 2, "propertyNames": {"enum": ["source.read", "audio.output"]}}
+        }
       },
       "else": {
         "not": {"required": ["attribution"]},
@@ -1030,11 +1053,11 @@
           "dataVersion": {"const": 1},
           "entry": {"pattern": "^(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\\.js$"},
           "capabilities": {
-            "items": {"enum": ["status.page", "status.canvas", "card", "calendar.marker", "quota.source", "settings", "timer", "storage", "action", "event", "notice", "island.pinned"]},
+            "items": {"enum": ["status.page", "status.canvas", "card", "calendar.marker", "quota.source", "settings", "timer", "storage", "action", "audio.output", "event", "notice", "island.pinned"]},
             "contains": {"const": "status.page"}
           },
           "permissions": {
-            "properties": {"source.read": {"enum": ["file", "loopback", "https"]}},
+            "properties": {"source.read": {"enum": ["file", "loopback", "https"]}, "audio.output": {"const": true}},
             "additionalProperties": false
           }
         },

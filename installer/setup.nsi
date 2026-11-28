@@ -5,6 +5,7 @@ Unicode true
 !include "x64.nsh"
 !include "WinVer.nsh"
 !include "FileFunc.nsh"
+!include "${BUNDLE_INCLUDE}"
 
 !ifndef APP_ID
   !define APP_ID "Daozai"
@@ -37,7 +38,7 @@ Var AutoStartChoice
 Page custom InstallPage InstallPageLeave
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "岛仔已安装"
-!define MUI_FINISHPAGE_TEXT "音乐、提醒和日常小事，现在都在桌面上的小岛里。"
+!define MUI_FINISHPAGE_TEXT "开始菜单中的「岛仔音频插件说明」介绍如何启用附带的播放设备切换插件。"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\daozai.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "打开岛仔"
 !insertmacro MUI_PAGE_FINISH
@@ -255,8 +256,7 @@ Section "安装"
   SetOutPath "$INSTDIR"
   SetOverwrite on
   File /oname=daozai.exe "${SOURCE_EXE}"
-  File "${PROJECT_DIR}\LICENSE"
-  File "${PROJECT_DIR}\THIRD_PARTY_NOTICES.txt"
+  !insertmacro InstallBundle
   ; 清理旧测试版安装目录中的独立诊断文件。
   Delete "$INSTDIR\收集岛仔诊断.cmd"
   Delete "$INSTDIR\scripts\collect-diagnostics.ps1"
@@ -274,6 +274,7 @@ Section "安装"
   ${EndIf}
   CreateShortcut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\daozai.exe"
   CreateShortcut "$SMPROGRAMS\${APP_NAME}设置.lnk" "$INSTDIR\daozai.exe" "--settings"
+  CreateShortcut "$SMPROGRAMS\${APP_NAME}音频插件说明.lnk" "$INSTDIR\plugins\音频插件使用说明.txt"
   ; 岛仔打不开、卡死时的备用入口；能打开时用「设置 → 关于 → 收集诊断」。
   CreateShortcut "$SMPROGRAMS\收集${APP_NAME}诊断.lnk" "$INSTDIR\daozai.exe" "--collect-diagnostics" "$INSTDIR\daozai.exe" 0
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP_NAME} Daozai"
@@ -289,9 +290,7 @@ Section "安装"
   ${GetSize} "$INSTDIR" "/M=daozai.exe /S=0K /G=0" $0 $1 $2
   ${GetSize} "$INSTDIR" "/M=Uninstall.exe /S=0K /G=0" $3 $1 $2
   IntOp $0 $0 + $3
-  ${GetSize} "$INSTDIR" "/M=THIRD_PARTY_NOTICES.txt /S=0K /G=0" $3 $1 $2
-  IntOp $0 $0 + $3
-  IntOp $0 $0 + 8
+  IntOp $0 $0 + ${BUNDLE_SIZE_KB}
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" $0
   Delete "$INSTDIR\uninstall.ps1"
 SectionEnd
@@ -306,8 +305,7 @@ Section "Uninstall"
   Delete "$INSTDIR\daozai.exe"
   Delete "$INSTDIR\daozai-previous.exe"
   Delete "$INSTDIR\daozai-v0.2-backup.exe"
-  Delete "$INSTDIR\LICENSE"
-  Delete "$INSTDIR\THIRD_PARTY_NOTICES.txt"
+  !insertmacro UninstallBundle
   Delete "$INSTDIR\uninstall.ps1"
   Delete "$INSTDIR\收集岛仔诊断.cmd"
   Delete "$INSTDIR\scripts\collect-diagnostics.ps1"
@@ -316,6 +314,7 @@ Section "Uninstall"
   Delete "$DESKTOP\${APP_NAME}.lnk"
   Delete "$SMPROGRAMS\${APP_NAME}.lnk"
   Delete "$SMPROGRAMS\${APP_NAME}设置.lnk"
+  Delete "$SMPROGRAMS\${APP_NAME}音频插件说明.lnk"
   Delete "$SMPROGRAMS\收集${APP_NAME}诊断.lnk"
   ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_ID}"
   ${If} $0 == '"$INSTDIR\daozai.exe"'
