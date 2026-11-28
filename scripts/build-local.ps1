@@ -14,7 +14,7 @@ if (-not (Get-Command cargo.exe -ErrorAction SilentlyContinue)) {
     throw 'Rust 未安装。请先安装官方 Rust stable x64 MSVC 工具链，或用 -ToolchainRoot 指定本地工具链目录。'
 }
 $env:DAOZAI_TEST_BUILD = '1'
-$env:DAOZAI_BUILD_LABEL = '0.6.72 + MiHome / Peripherals / Audio'
+$env:DAOZAI_BUILD_LABEL = '0.6.73 + MiHome / Peripherals / Audio'
 $cargoArguments = @('--locked', '--target', 'x86_64-pc-windows-msvc')
 Push-Location $projectRoot
 try {

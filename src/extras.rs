@@ -1462,6 +1462,39 @@ const SUPPORT_CODES: [(&str, &[u8]); 2] = [
 ];
 
 fn support_author(ui: &mut egui::Ui) {
+    let open_id = egui::Id::new("support-author-open");
+    let open = ui.ctx().data(|data| data.get_temp::<bool>(open_id).unwrap_or(false));
+    if open {
+        support_codes(ui);
+    } else {
+        let fill = settings_color(ui.ctx(), Color32::from_rgb(42, 37, 53), Color32::from_rgb(239, 233, 250));
+        egui::Frame::new().fill(fill).corner_radius(10.0).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+            let image_width = 120.0;
+            let text_width = (ui.available_width() - image_width - ui.spacing().item_spacing.x).max(0.0);
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(egui::vec2(text_width, 64.0), egui::Layout::top_down(egui::Align::Min).with_main_align(egui::Align::Center), |ui| {
+                    ui.set_max_width(text_width);
+                    ui.label(egui::RichText::new("请小皓喝杯咖啡").size(19.0).strong());
+                    ui.add(egui::Label::new("岛仔陪你认真生活，你的支持，陪小皓把它慢慢做好。").wrap());
+                });
+                ui.add(egui::Image::new(egui::include_image!("../assets/support/daozai-coffee.svg")).fit_to_exact_size(egui::vec2(image_width, 62.5)));
+            });
+        });
+    }
+    let label = if open { "返回" } else { "请喝咖啡 · 支持作者" };
+    let button = egui::Button::new(egui::RichText::new(label).color(Color32::from_rgb(33, 27, 51)))
+        .fill(Color32::from_rgb(182, 163, 245)).corner_radius(8.0);
+    if ui.add_sized([ui.available_width(), 32.0], button).clicked() {
+        if open {
+            release_support_codes(ui.ctx());
+        } else {
+            ui.ctx().data_mut(|data| data.insert_temp(open_id, true));
+        }
+        ui.ctx().request_repaint();
+    }
+}
+
+fn support_codes(ui: &mut egui::Ui) {
     ui.columns(2, |columns| {
         for (column, &(name, bytes)) in columns.iter_mut().zip(&SUPPORT_CODES) {
             column.vertical_centered(|ui| {
@@ -3000,9 +3033,10 @@ impl App {
     }
 }
 
-/// 关闭设置或离开关于页后释放两张收款码的贴图。
+/// 收起支持卡片、离开关于页或关闭设置时复位卡片并释放收款码贴图。
 fn release_support_codes(ctx: &egui::Context) {
     ctx.data_mut(|data| {
+        data.remove::<bool>(egui::Id::new("support-author-open"));
         for (name, _) in SUPPORT_CODES {
             data.remove::<egui::TextureHandle>(egui::Id::new(("support-author-qr", name)));
         }

@@ -8426,6 +8426,7 @@ fn settings_theme_follows_system_and_preserves_island_style() {
 
 #[test]
 fn about_support_preview() {
+    const SUPPORT: &str = "请喝咖啡 · 支持作者";
     let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     let dest = std::env::var_os("DAOZAI_SUPPORT_PREVIEW_DIR").map(std::path::PathBuf::from);
     if let Some(dir) = &dest { std::fs::create_dir_all(dir).unwrap(); }
@@ -8433,54 +8434,114 @@ fn about_support_preview() {
     h.app.open_settings();
     h.app.settings_tab = 9;
     h.ctx.set_embed_viewports(false);
-    let output = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let capture = output.clone();
-    egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
-        let id = viewport.ids.this;
-        let raw = egui::RawInput {
-            viewport_id: id,
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(690.0, 560.0))),
-            viewports: [(id, egui::ViewportInfo { native_pixels_per_point: Some(1.0), ..Default::default() })].into_iter().collect(),
-            ..Default::default()
-        };
-        *capture.lock().unwrap() = Some(ctx.run(raw, |ctx| (viewport.viewport_ui_cb)(ctx)));
-    });
     let mut raster = dest.as_ref().map(|_| crate::preview_raster::Raster::new(690, 560));
-    for dark in [true, false] {
-        h.app.settings.settings_theme = if dark { crate::settings_theme::SettingsTheme::Dark } else { crate::settings_theme::SettingsTheme::Light };
-        for frame in 0..4 {
-            let root = h.ctx.run(Default::default(), |ctx| h.app.settings_ui(ctx, false));
-            let child = output.lock().unwrap().take().unwrap();
-            if let Some(raster) = &mut raster {
-                raster.update_textures(&root.textures_delta);
-                raster.update_textures(&child.textures_delta);
+
+    fn frame(h: &mut H, raster: &mut Option<crate::preview_raster::Raster>, events: Vec<egui::Event>, close: bool, save: Option<&std::path::Path>) {
+        h.t += 1.0/60.0;
+        let time = h.t;
+        let output = std::sync::Arc::new(Mutex::new(None));
+        let capture = output.clone();
+        egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+            let id = viewport.ids.this;
+            let info = egui::ViewportInfo {
+                native_pixels_per_point: Some(1.0),
+                events: if close { vec![egui::ViewportEvent::Close] } else { vec![] },
+                ..Default::default()
+            };
+            let raw = egui::RawInput {
+                viewport_id: id, time: Some(time), events: events.clone(),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(690.0, 560.0))),
+                viewports: [(id, info)].into_iter().collect(), ..Default::default()
+            };
+            *capture.lock().unwrap() = Some(ctx.run(raw, |ctx| (viewport.viewport_ui_cb)(ctx)));
+        });
+        let root = h.ctx.run(Default::default(), |ctx| h.app.settings_ui(ctx, false));
+        let child = output.lock().unwrap().take().unwrap();
+        if let Some(raster) = raster {
+            raster.update_textures(&root.textures_delta);
+            raster.update_textures(&child.textures_delta);
+            if let Some(path) = save {
+                raster.buf.fill([0.0, 0.0, 0.0, 1.0]);
+                raster.draw(&h.ctx.tessellate(child.shapes.clone(), child.pixels_per_point), child.pixels_per_point);
+                let mut rgba = Vec::new();
+                raster.to_rgba8(&mut rgba);
+                image::save_buffer(path, &rgba, 690, 560, image::ColorType::Rgba8).unwrap();
             }
-            if frame == 3 {
-                for label in ["作者：小皓", "项目主页", "微信支付", "支付宝"] {
-                    assert!(child.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
-                        if t.galley.text() == label && s.clip_rect.contains_rect(t.visual_bounding_rect()))), "没有完整显示 {label}");
-                }
-                let primitives = h.ctx.tessellate(child.shapes, child.pixels_per_point);
-                let textures = h.ctx.tex_manager();
-                for label in ["微信支付", "支付宝"] {
-                    let id = *textures.read().allocated().find(|(_, meta)| meta.name == label).unwrap().0;
-                    assert!(primitives.iter().any(|p| matches!(&p.primitive, egui::epaint::Primitive::Mesh(mesh)
-                        if mesh.texture_id == id && mesh.calc_bounds().width() >= 145.0 && p.clip_rect.contains_rect(mesh.calc_bounds()))));
-                }
-                if let (Some(raster), Some(dir)) = (&mut raster, &dest) {
-                    raster.buf.fill([0.0, 0.0, 0.0, 1.0]);
-                    raster.draw(&primitives, child.pixels_per_point);
-                    let mut rgba = Vec::new();
-                    raster.to_rgba8(&mut rgba);
-                    let name = if dark { "about-dark.png" } else { "about-light.png" };
-                    image::save_buffer(dir.join(name), &rgba, 690, 560, image::ColorType::Rgba8).unwrap();
-                }
-            }
-            if let Some(raster) = &mut raster {
-                raster.free_textures(&root.textures_delta);
-                raster.free_textures(&child.textures_delta);
+            raster.free_textures(&root.textures_delta);
+            raster.free_textures(&child.textures_delta);
+        }
+        h.shapes = child.shapes;
+    }
+
+    fn reveal_back(h: &mut H, raster: &mut Option<crate::preview_raster::Raster>) {
+        for _ in 0..8 {
+            if page_management_text_rects(h, "返回").next().is_some() { break; }
+            frame(h, raster, vec![
+                egui::Event::PointerMoved(egui::pos2(440.0, 470.0)),
+                egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -100.0), modifiers: Default::default() },
+            ], false, None);
+        }
+        for _ in 0..8 { frame(h, raster, vec![], false, None); }
+    }
+
+    fn click(h: &mut H, raster: &mut Option<crate::preview_raster::Raster>, label: &str) {
+        let pos = page_management_text_rects(h, label).next()
+            .unwrap_or_else(|| panic!("缺少控件 {label}")).center();
+        for pressed in [true, false] {
+            frame(h, raster, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+            }], false, None);
+        }
+        for _ in 0..3 { frame(h, raster, vec![], false, None); }
+    }
+
+    fn check_codes(h: &H, open: bool) {
+        let primitives = h.ctx.tessellate(h.shapes.clone(), 1.0);
+        let textures = h.ctx.tex_manager();
+        for name in ["微信支付", "支付宝"] {
+            assert_eq!(page_management_text_rects(h, name).next().is_some(), open);
+            let texture = textures.read().allocated().find(|(_, meta)| meta.name == name).map(|(id, _)| *id);
+            assert_eq!(texture.is_some(), open, "{name} 贴图应跟随支持卡片释放");
+            if let Some(id) = texture {
+                assert!(primitives.iter().any(|p| matches!(&p.primitive, egui::epaint::Primitive::Mesh(mesh)
+                    if mesh.texture_id == id && mesh.calc_bounds().width() >= 145.0 && p.clip_rect.contains_rect(mesh.calc_bounds()))));
             }
         }
+    }
+
+    for dark in [true, false] {
+        h.app.settings.settings_theme = if dark { crate::settings_theme::SettingsTheme::Dark } else { crate::settings_theme::SettingsTheme::Light };
+        let theme = if dark { "dark" } else { "light" };
+        for _ in 0..3 { frame(&mut h, &mut raster, vec![], false, None); }
+        let collapsed = dest.as_ref().map(|dir| dir.join(format!("about-{theme}.png")));
+        frame(&mut h, &mut raster, vec![], false, collapsed.as_deref());
+        for label in ["作者：小皓", "项目主页", "请小皓喝杯咖啡", SUPPORT] {
+            assert!(page_management_text_rects(&h, label).next().is_some(), "缺少 {label}");
+        }
+        check_codes(&h, false);
+        click(&mut h, &mut raster, SUPPORT);
+        check_codes(&h, true);
+        reveal_back(&mut h, &mut raster);
+        let expanded = dest.as_ref().map(|dir| dir.join(format!("support-{theme}.png")));
+        frame(&mut h, &mut raster, vec![egui::Event::PointerGone], false, expanded.as_deref());
+        click(&mut h, &mut raster, "返回");
+        check_codes(&h, false);
+        click(&mut h, &mut raster, SUPPORT);
+        check_codes(&h, true);
+        click(&mut h, &mut raster, "通用");
+        assert_eq!(h.app.settings_tab, 0);
+        check_codes(&h, false);
+        click(&mut h, &mut raster, "关于");
+        assert_eq!(h.app.settings_tab, 9);
+        check_codes(&h, false);
+        click(&mut h, &mut raster, SUPPORT);
+        check_codes(&h, true);
+        frame(&mut h, &mut raster, vec![], true, None);
+        assert!(!h.app.settings_open);
+        assert!(h.ctx.tex_manager().read().allocated().all(|(_, meta)| !matches!(meta.name.as_str(), "微信支付" | "支付宝")));
+        h.app.open_settings();
+        frame(&mut h, &mut raster, vec![], false, None);
+        check_codes(&h, false);
     }
 }
 
