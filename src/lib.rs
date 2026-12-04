@@ -33,6 +33,7 @@ mod mihome_ui;
 pub mod clash;
 pub mod clash_core;
 pub mod clash_profiles;
+mod clash_manager_ui;
 mod clash_ui;
 mod bluetooth_ui;
 pub mod calendar;

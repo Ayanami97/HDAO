@@ -585,6 +585,10 @@ impl eframe::App for Shell {
         [0.0; 4]
     }
 
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.app.shutdown_clash();
+    }
+
     #[cfg(windows)]
     fn raw_input_hook(&mut self, ctx:&egui::Context, input:&mut egui::RawInput) {
         if input.viewport_id != egui::ViewportId::ROOT || self.native.is_none() {return;}
@@ -1134,6 +1138,7 @@ impl eframe::App for Shell {
                     // 先拉起新进程（它会等本进程退出），再像托盘「退出」一样摘图标后结束。
                     if diagnostics::spawn_replacement(){
                         self.app.save_window_before_exit();
+                        self.app.shutdown_clash();
                         #[cfg(windows)] if let Some(tray)=&self.tray {tray.exit_process();}
                         std::process::exit(0);
                     }else{self.app.say("无法重新启动岛仔，请从托盘退出后手动打开");}
@@ -1233,6 +1238,7 @@ impl eframe::App for Shell {
             ctx.request_repaint();
         }
         self.app.mail_reader_ui(ctx);
+        self.app.clash_manager_ui(ctx);
         // 交互切换以帧起点为准，扣掉本帧已经花费的时间。
         #[cfg(windows)] let repaint_after=if self.hidden {Duration::from_secs(1)}
             else if interactive_transition || out.repaint_after <= daozai::anim::INTERACTION_FRAME_INTERVAL {
@@ -1566,6 +1572,7 @@ fn replace_material_window(fallback: bool) -> bool {
 fn request_material_restart(app: &mut App, ctx: &egui::Context, fallback: bool) -> bool {
     if replace_material_window(fallback) {
         app.save_window_before_exit();
+        app.shutdown_clash();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         true
     } else {

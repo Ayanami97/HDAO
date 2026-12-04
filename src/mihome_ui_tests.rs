@@ -97,15 +97,14 @@ fn mihome_old_page_preferences_migrate_without_reordering_existing_pages() {
 fn clash_form_focus_keeps_island_open_and_module_disable_clears_state() {
     let _guard=ENV_LOCK.lock().unwrap_or_else(|error|error.into_inner());
     let mut h=H::new();h.app.show_page(crate::app::CLASH_PAGE);h.hover(H::local(220.0,100.0),0.9);
-    assert!(text(&h,"保存并连接"));
-    let endpoint = h.ctx.read_response(egui::Id::new(("clash-field", "endpoint", true)))
-        .expect("配置页应显示控制器地址输入框").rect;
-    h.click(endpoint.center());
-    assert!(h.app.is_editing());
-    assert!(h.cmds.contains(&Cmd::Focus));
+    assert!(text(&h,"管理"));
+    let manage = h.ctx.read_response(egui::Id::new(("card", true, ("clash", "settings"))))
+        .expect("Clash 页应显示管理入口按钮").rect;
+    h.click(manage.center());
+    assert!(h.app.clash.manager_open);
     h.app.clash.snapshot.connected=true;
     h.app.set_page_visible(crate::app::CLASH_PAGE,false);
-    assert!(!h.app.clash.snapshot.connected);assert!(!h.app.is_editing());
+    assert!(!h.app.clash.snapshot.connected);assert!(!h.app.clash.manager_open);
 }
 
 #[test]
