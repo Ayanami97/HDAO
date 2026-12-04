@@ -1,6 +1,9 @@
 /target/
 /prebuilt/
+/core/
+/.superpowers/
 /daozai.exe
+/hdao.exe
 /dist/
 /design/
 /BUILD-ORDER-*.md
