@@ -90,6 +90,44 @@ fn checked_toggle(expected: Toggle, current: Toggle) -> Result<bool, String> {
     Ok(!current.enabled)
 }
 
+const LAN_BYPASS: &str = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>";
+
+pub(crate) fn read_for_port(port: u16) -> Result<Toggle, String> {
+    let current = platform::read()?;
+    current.toggle(port)
+}
+
+pub(crate) fn set_enabled(port: u16, enable: bool) -> Result<Toggle, String> {
+    if enable {
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        TcpStream::connect_timeout(&address, Duration::from_millis(400))
+            .map_err(|_| format!("本机 {port} 端口未就绪，请先启动内置内核"))?;
+    }
+    let current = platform::read()?;
+    if current.flags & PAC != 0 {
+        return Err("Windows 正在使用自动配置脚本（PAC）".into());
+    }
+    if !enable && current.flags & PROXY != 0 && !same_server(current.server.trim(), port) {
+        return Err("Windows 正在使用其他手动代理".into());
+    }
+    let server = enable.then(|| format!("127.0.0.1:{port}"));
+    let bypass = enable.then(|| LAN_BYPASS.to_owned());
+    platform::write_with_bypass(current.new_flags(enable), server, bypass)?;
+    read_for_port(port)
+}
+
+pub(crate) fn should_disable_on_exit(current: &ManualProxy, port: u16) -> bool {
+    (current.flags & PROXY != 0) && same_server(current.server.trim(), port)
+}
+
+pub(crate) fn disable_if_owned(port: u16) {
+    if let Ok(current) = platform::read() {
+        if should_disable_on_exit(&current, port) {
+            let _ = platform::write_with_bypass(current.new_flags(false), None, None);
+        }
+    }
+}
+
 pub(crate) fn switch(expected: Toggle) -> Result<Toggle, String> {
     if !expected.enabled {
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, expected.port));
@@ -145,6 +183,10 @@ mod platform {
     }
 
     pub(super) fn write(flags: u32, server: Option<String>) -> Result<(), String> {
+        write_with_bypass(flags, server, None)
+    }
+
+    pub(super) fn write_with_bypass(flags: u32, server: Option<String>, bypass: Option<String>) -> Result<(), String> {
         let mut options = vec![INTERNET_PER_CONN_OPTIONW {
             dwOption: INTERNET_PER_CONN_FLAGS,
             Value: INTERNET_PER_CONN_OPTIONW_0 { dwValue: flags },
@@ -154,6 +196,13 @@ mod platform {
             options.push(INTERNET_PER_CONN_OPTIONW {
                 dwOption: INTERNET_PER_CONN_PROXY_SERVER,
                 Value: INTERNET_PER_CONN_OPTIONW_0 { pszValue: PWSTR(address.as_mut_ptr()) },
+            });
+        }
+        let mut wide_bypass = bypass.map(|s| s.encode_utf16().chain([0]).collect::<Vec<_>>());
+        if let Some(list_str) = &mut wide_bypass {
+            options.push(INTERNET_PER_CONN_OPTIONW {
+                dwOption: INTERNET_PER_CONN_PROXY_BYPASS,
+                Value: INTERNET_PER_CONN_OPTIONW_0 { pszValue: PWSTR(list_str.as_mut_ptr()) },
             });
         }
         let list = option_list(&mut options);
@@ -172,6 +221,7 @@ mod platform {
 mod platform {
     pub(super) fn read() -> Result<super::ManualProxy, String> { Err("系统代理开关需要 Windows".into()) }
     pub(super) fn write(_: u32, _: Option<String>) -> Result<(), String> { Err("系统代理开关需要 Windows".into()) }
+    pub(super) fn write_with_bypass(_: u32, _: Option<String>, _: Option<String>) -> Result<(), String> { Err("系统代理开关需要 Windows".into()) }
 }
 
 #[cfg(test)]
@@ -217,5 +267,15 @@ mod tests {
         assert_eq!(checked_toggle(old, old), Ok(false));
         assert!(checked_toggle(old, Toggle { port: 7891, ..old }).is_err());
         assert!(checked_toggle(old, Toggle { enabled: false, ..old }).is_err());
+    }
+
+    #[test]
+    fn disable_if_owned_leaves_foreign_proxy_untouched() {
+        let owned = ManualProxy { flags: DIRECT | PROXY, server: "127.0.0.1:7890".into() };
+        let foreign = ManualProxy { flags: DIRECT | PROXY, server: "10.0.0.1:8080".into() };
+        let disabled = ManualProxy { flags: DIRECT, server: "127.0.0.1:7890".into() };
+        assert!(should_disable_on_exit(&owned, 7890));
+        assert!(!should_disable_on_exit(&foreign, 7890));
+        assert!(!should_disable_on_exit(&disabled, 7890));
     }
 }

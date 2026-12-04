@@ -3,7 +3,7 @@
 //! Only loopback controllers are accepted; credentials are DPAPI encrypted.
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{io::Read, sync::{mpsc, Arc, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
+use std::{collections::HashMap, io::Read, sync::{mpsc, Arc, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
 
 #[path = "clash_system_proxy.rs"]
 pub(crate) mod system_proxy;
@@ -167,6 +167,14 @@ fn normalize_endpoint(raw: &str) -> Result<String, String> {
     Ok(url.to_string().trim_end_matches('/').to_owned())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DelayState {
+    Untested,
+    Testing,
+    Ms(u32),
+    Timeout,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Group { pub name: String, pub now: String, pub options: Vec<String> }
 #[derive(Clone, Debug, Default)]
@@ -174,7 +182,9 @@ pub struct Snapshot {
     pub connected: bool,
     pub version: String,
     pub mode: String,
+    pub tun_enabled: bool,
     pub groups: Vec<Group>,
+    pub delays: HashMap<String, DelayState>,
     pub upload_total: u64,
     pub download_total: u64,
     pub upload_rate: u64,
@@ -184,7 +194,14 @@ pub struct Snapshot {
     pub busy: bool,
 }
 #[derive(Clone, Debug)]
-pub enum Command { Refresh, SetMode(String), Select { group: String, proxy: String } }
+pub enum Command {
+    Refresh,
+    SetMode(String),
+    Select { group: String, proxy: String },
+    TestProxy { proxy: String, url: String },
+    TestGroup { group: String, url: String },
+    CloseAllConnections,
+}
 
 struct Client { endpoint: String, secret: String, agent: ureq::Agent }
 impl Client {
@@ -222,9 +239,10 @@ impl Client {
             .ok_or("这个端口没有返回 Clash / Mihomo 版本")?.to_owned();
         let config = self.get("/configs")?;
         let mode = config["mode"].as_str().ok_or("Clash 配置未包含运行模式")?.to_ascii_lowercase();
+        let tun_enabled = config["tun"]["enable"].as_bool().unwrap_or(false);
         let groups = parse_groups(&self.get("/proxies")?);
         let connections = self.get("/connections")?;
-        Ok(Snapshot { connected: true, version, mode, groups,
+        Ok(Snapshot { connected: true, version, mode, tun_enabled, groups,
             upload_total: connections["uploadTotal"].as_u64().ok_or("缺少上传流量数据")?,
             download_total: connections["downloadTotal"].as_u64().ok_or("缺少下载流量数据")?,
             connections: connections["connections"].as_array().map_or(0, Vec::len),
@@ -243,6 +261,67 @@ impl Client {
         }
         self.request("PUT", &proxy_path(group), Some(&json!({"name":proxy})))?;
         Ok(())
+    }
+    fn test_proxy_delay(&self, proxy: &str, test_url: &str) -> DelayState {
+        let path = delay_path("proxies", proxy, test_url, 5000);
+        let agent = ureq::AgentBuilder::new()
+            .try_proxy_from_env(false)
+            .redirects(0)
+            .timeout_connect(Duration::from_secs(2))
+            .timeout(Duration::from_secs(7))
+            .build();
+        let mut req = agent.get(&format!("{}{path}", self.endpoint)).set("Accept", "application/json");
+        if !self.secret.is_empty() {
+            req = req.set("Authorization", &format!("Bearer {}", self.secret));
+        }
+        let Ok(resp) = req.call() else { return DelayState::Timeout; };
+        let Ok(val) = serde_json::from_reader::<_, Value>(resp.into_reader().take(256 * 1024)) else { return DelayState::Timeout; };
+        match val["delay"].as_u64() {
+            Some(ms) if ms > 0 => DelayState::Ms(ms.min(u32::MAX as u64) as u32),
+            _ => DelayState::Timeout,
+        }
+    }
+    fn test_group_delay(&self, group: &str, test_url: &str) -> Result<HashMap<String, DelayState>, String> {
+        let path = delay_path("group", group, test_url, 5000);
+        let agent = ureq::AgentBuilder::new()
+            .try_proxy_from_env(false)
+            .redirects(0)
+            .timeout_connect(Duration::from_secs(2))
+            .timeout(Duration::from_secs(12))
+            .build();
+        let mut req = agent.get(&format!("{}{path}", self.endpoint)).set("Accept", "application/json");
+        if !self.secret.is_empty() {
+            req = req.set("Authorization", &format!("Bearer {}", self.secret));
+        }
+        let resp = req.call().map_err(|_| "全组测速超时或失败".to_string())?;
+        let val: Value = serde_json::from_reader(resp.into_reader().take(4 * 1024 * 1024))
+            .map_err(|_| "测速结果解析失败".to_string())?;
+        let mut out = HashMap::new();
+        if let Some(obj) = val.as_object() {
+            for (name, ms) in obj {
+                let state = match ms.as_u64() {
+                    Some(v) if v > 0 => DelayState::Ms(v.min(u32::MAX as u64) as u32),
+                    _ => DelayState::Timeout,
+                };
+                out.insert(name.clone(), state);
+            }
+        }
+        Ok(out)
+    }
+    fn close_all_connections(&self) -> Result<(), String> {
+        self.request("DELETE", "/connections", None)?;
+        Ok(())
+    }
+}
+fn delay_path(kind: &str, name: &str, test_url: &str, timeout_ms: u32) -> String {
+    let mut url = url::Url::parse(&format!("http://127.0.0.1/{kind}/")).unwrap();
+    url.path_segments_mut().unwrap().pop_if_empty().push(name).push("delay");
+    url.query_pairs_mut()
+        .append_pair("timeout", &timeout_ms.to_string())
+        .append_pair("url", test_url);
+    match url.query() {
+        Some(q) => format!("{}?{q}", url.path()),
+        None => url.path().to_owned(),
     }
 }
 fn proxy_path(name: &str) -> String {
@@ -283,6 +362,7 @@ impl Service {
             let mut snapshot = Snapshot::default();
             let mut previous: Option<(Instant, u64, u64)> = None;
             let mut command = Some(Command::Refresh);
+            let mut cached_delays: HashMap<String, DelayState> = HashMap::new();
             while !stopped.load(Ordering::Relaxed) {
                 snapshot.busy = true;
                 let _ = updates.send(snapshot.clone());
@@ -290,6 +370,26 @@ impl Service {
                     Command::Refresh => Ok(()),
                     Command::SetMode(mode) => client.set_mode(&mode),
                     Command::Select { group, proxy } => client.select(&group, &proxy),
+                    Command::TestProxy { proxy, url } => {
+                        cached_delays.insert(proxy.clone(), DelayState::Testing);
+                        snapshot.delays = cached_delays.clone();
+                        let _ = updates.send(snapshot.clone());
+                        let result = client.test_proxy_delay(&proxy, &url);
+                        cached_delays.insert(proxy, result);
+                        Ok(())
+                    }
+                    Command::TestGroup { group, url } => {
+                        match client.test_group_delay(&group, &url) {
+                            Ok(map) => {
+                                for (k, v) in map {
+                                    cached_delays.insert(k, v);
+                                }
+                                Ok(())
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                    Command::CloseAllConnections => client.close_all_connections(),
                 };
                 if stopped.load(Ordering::Relaxed) { break; }
                 let refreshed = if action.is_ok() { client.snapshot() } else { Err(action.clone().unwrap_err()) };
@@ -302,6 +402,7 @@ impl Service {
                             next.download_rate = rate(next.download_total, down, seconds);
                         }
                         previous = Some((now, next.upload_total, next.download_total));
+                        next.delays = cached_delays.clone();
                         snapshot = next;
                     },
                     Err(error) => {
@@ -477,5 +578,43 @@ mod tests {
         let requests=server.join().unwrap();
         assert_eq!(requests.len(),1);
         assert!(requests[0].starts_with("GET /version "));
+    }
+    #[test]
+    fn proxy_delay_endpoint_returns_ms_and_handles_timeout() {
+        let (config, server) = mock(vec![
+            ("200 OK", r#"{"delay":84}"#),
+            ("504 Gateway Timeout", r#"{"message":"timeout"}"#),
+        ]);
+        let client = Client::new(config).unwrap();
+        assert_eq!(
+            client.test_proxy_delay("HK-01", "https://www.gstatic.com/generate_204"),
+            DelayState::Ms(84)
+        );
+        assert_eq!(
+            client.test_proxy_delay("HK-02", "https://www.gstatic.com/generate_204"),
+            DelayState::Timeout
+        );
+        let requests = server.join().unwrap();
+        assert!(requests[0].starts_with("GET /proxies/HK-01/delay?timeout=5000&url="));
+        assert!(requests[0].contains("Authorization: Bearer test-only-secret"));
+    }
+    #[test]
+    fn group_delay_endpoint_parses_map() {
+        let (config, server) = mock(vec![("200 OK", r#"{"HK-01":42,"JP-01":0}"#)]);
+        let client = Client::new(config).unwrap();
+        let map = client
+            .test_group_delay("PROXY", "https://www.gstatic.com/generate_204")
+            .unwrap();
+        assert_eq!(map.get("HK-01"), Some(&DelayState::Ms(42)));
+        assert_eq!(map.get("JP-01"), Some(&DelayState::Timeout));
+        let requests = server.join().unwrap();
+        assert!(requests[0].starts_with("GET /group/PROXY/delay?timeout=5000&url="));
+    }
+    #[test]
+    fn close_all_connections_sends_delete_connections() {
+        let (config, server) = mock(vec![("204 No Content", "")]);
+        Client::new(config).unwrap().close_all_connections().unwrap();
+        let requests = server.join().unwrap();
+        assert!(requests[0].starts_with("DELETE /connections "));
     }
 }
