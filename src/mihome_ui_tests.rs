@@ -101,10 +101,11 @@ fn clash_form_focus_keeps_island_open_and_module_disable_clears_state() {
     let manage = h.ctx.read_response(egui::Id::new(("card", true, ("clash", "settings"))))
         .expect("Clash 页应显示管理入口按钮").rect;
     h.click(manage.center());
-    assert!(h.app.clash.manager_open);
+    assert!(h.app.settings_open);
+    assert_eq!(h.app.settings_tab, crate::extras::SETTINGS_TAB_CLASH);
     h.app.clash.snapshot.connected=true;
     h.app.set_page_visible(crate::app::CLASH_PAGE,false);
-    assert!(!h.app.clash.snapshot.connected);assert!(!h.app.clash.manager_open);
+    assert!(!h.app.clash.snapshot.connected);
 }
 
 #[test]

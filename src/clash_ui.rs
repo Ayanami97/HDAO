@@ -520,8 +520,10 @@ impl App {
         }
 
         let header = c.shifted(-self.header_music_shift(), 0.0);
-        if button(&header, 309.0, 6.0, 38.0, "管理", "settings", true, self.clash.manager_open) {
-            self.clash.manager_open = !self.clash.manager_open;
+        let in_clash_settings = self.settings_open && self.settings_tab == crate::extras::SETTINGS_TAB_CLASH;
+        if button(&header, 309.0, 6.0, 38.0, "管理", "settings", true, in_clash_settings) {
+            self.settings_tab = crate::extras::SETTINGS_TAB_CLASH;
+            self.open_settings();
         }
 
         // 展开宽度为 PAGE_W (560px)，围绕标准 PW (419px) 居中对称扩展。
@@ -677,7 +679,8 @@ impl App {
             if self.clash.profiles.profiles.is_empty() {
                 if button(c, mid - 75.0, 174.0, 150.0, "导入订阅", "open-import", true, true) {
                     self.clash.manager_tab = ManagerTab::Profiles;
-                    self.clash.manager_open = true;
+                    self.settings_tab = crate::extras::SETTINGS_TAB_CLASH;
+                    self.open_settings();
                 }
             } else if button(c, mid - 75.0, 174.0, 150.0, "启动内置内核", "start-core", true, true) {
                 self.clash.restart_core(c.ui.ctx());
