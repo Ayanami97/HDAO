@@ -2386,7 +2386,13 @@ impl App {
     pub(crate) fn expanded_width(&self) -> f32 {
         #[cfg(windows)]
         if self.plugin_notice_detail_open() { return PW; }
-        if self.page == SHELF_PAGE && self.shelf_tab == 0 { self.shelf_grid().width } else { PW }
+        if self.page == SHELF_PAGE && self.shelf_tab == 0 {
+            self.shelf_grid().width
+        } else if self.page == CLASH_PAGE && !self.side() {
+            crate::clash_ui::PAGE_W
+        } else {
+            PW
+        }
     }
 
     pub(crate) fn expanded_height(&self)->f32 {

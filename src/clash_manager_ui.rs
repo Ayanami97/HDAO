@@ -35,8 +35,8 @@ impl App {
         let id = egui::ViewportId::from_hash_of("hdao-clash-manager");
         let builder = egui::ViewportBuilder::default()
             .with_title("HDAO 代理管理")
-            .with_inner_size([760.0, 540.0])
-            .with_min_inner_size([620.0, 440.0]);
+            .with_inner_size([860.0, 620.0])
+            .with_min_inner_size([680.0, 480.0]);
 
         ctx.show_viewport_immediate(id, builder, |ctx, _| {
             if ctx.input(|i| i.viewport().close_requested()) {
@@ -300,7 +300,9 @@ impl App {
                         });
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
+                        if matches!(delay, Some(DelayState::Testing)) {
+                            ui.add(egui::Spinner::new().size(14.0));
+                        } else if ui
                             .add_enabled(
                                 enabled,
                                 egui::Button::new(RichText::new(badge_text).color(badge_color).small()),

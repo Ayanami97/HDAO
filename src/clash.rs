@@ -379,14 +379,37 @@ impl Service {
                         Ok(())
                     }
                     Command::TestGroup { group, url } => {
+                        if let Some(g) = snapshot.groups.iter().find(|g| g.name == group) {
+                            for node in &g.options {
+                                cached_delays.insert(node.clone(), DelayState::Testing);
+                            }
+                            snapshot.delays = cached_delays.clone();
+                            let _ = updates.send(snapshot.clone());
+                        }
                         match client.test_group_delay(&group, &url) {
                             Ok(map) => {
+                                if let Some(g) = snapshot.groups.iter().find(|g| g.name == group) {
+                                    for node in &g.options {
+                                        if let Some(state) = map.get(node) {
+                                            cached_delays.insert(node.clone(), *state);
+                                        } else {
+                                            cached_delays.insert(node.clone(), DelayState::Timeout);
+                                        }
+                                    }
+                                }
                                 for (k, v) in map {
                                     cached_delays.insert(k, v);
                                 }
                                 Ok(())
                             }
-                            Err(e) => Err(e),
+                            Err(e) => {
+                                for v in cached_delays.values_mut() {
+                                    if *v == DelayState::Testing {
+                                        *v = DelayState::Timeout;
+                                    }
+                                }
+                                Err(e)
+                            }
                         }
                     }
                     Command::CloseAllConnections => client.close_all_connections(),
