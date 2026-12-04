@@ -8,10 +8,10 @@ Unicode true
 !include "${BUNDLE_INCLUDE}"
 
 !ifndef APP_ID
-  !define APP_ID "Daozai"
+  !define APP_ID "HDAO"
 !endif
 !ifndef APP_NAME
-  !define APP_NAME "岛仔"
+  !define APP_NAME "HDAO"
 !endif
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}"
 Name "${APP_NAME}"
@@ -25,7 +25,7 @@ VIProductVersion "${APP_VERSION}.0"
 VIAddVersionKey /LANG=2052 "ProductName" "${APP_NAME}"
 VIAddVersionKey /LANG=2052 "FileDescription" "${APP_NAME}安装程序"
 VIAddVersionKey /LANG=2052 "FileVersion" "${APP_VERSION}"
-VIAddVersionKey /LANG=2052 "LegalCopyright" "岛仔贡献者"
+VIAddVersionKey /LANG=2052 "LegalCopyright" "HDAO"
 !define MUI_ICON "${PROJECT_DIR}\assets\daozai.ico"
 !define MUI_UNICON "${PROJECT_DIR}\assets\daozai.ico"
 !define MUI_ABORTWARNING
@@ -37,16 +37,16 @@ Var DesktopChoice
 Var AutoStartChoice
 Page custom InstallPage InstallPageLeave
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_TITLE "岛仔已安装"
-!define MUI_FINISHPAGE_TEXT "开始菜单中的「岛仔音频插件说明」介绍如何启用附带的播放设备切换插件。"
-!define MUI_FINISHPAGE_RUN "$INSTDIR\daozai.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "打开岛仔"
+!define MUI_FINISHPAGE_TITLE "HDAO 已安装"
+!define MUI_FINISHPAGE_TEXT "已内置 Mihomo 代理核心、Wintun 虚拟网卡与离线 GeoIP 数据，打开顶部信息岛即可使用。"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\hdao.exe"
+!define MUI_FINISHPAGE_RUN_TEXT "打开 HDAO"
 !insertmacro MUI_PAGE_FINISH
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "将卸载岛仔。设置、待办和连接记录会保留，重新安装后仍可使用。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "将卸载 HDAO。设置、订阅、待办和记录会保留，重新安装后仍可使用。"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
-BrandingText "岛仔 · Daozai"
+BrandingText "HDAO"
 SetFont "Microsoft YaHei UI" 9
 
 Function .onInit
@@ -88,7 +88,7 @@ Function .onInit
 FunctionEnd
 
 Function InstallPage
-  !insertmacro MUI_HEADER_TEXT "欢迎使用岛仔" "Windows 顶部的桌面伙伴"
+  !insertmacro MUI_HEADER_TEXT "欢迎使用 HDAO" "Windows 桌面信息岛与内置代理工具"
   nsDialogs::Create 1018
   Pop $0
   InitPluginsDir
@@ -168,7 +168,7 @@ Function EnsureOwnFolder
   ${If} $0 == "${APP_ID}"
     Return
   ${EndIf}
-  ${If} ${FileExists} "$INSTDIR\daozai.exe"
+  ${If} ${FileExists} "$INSTDIR\hdao.exe"
     Return
   ${EndIf}
   ClearErrors
@@ -189,7 +189,7 @@ FunctionEnd
 Function BrowseDirectory
   Pop $0
   ${NSD_GetText} $PathInput $0
-  nsDialogs::SelectFolderDialog "选择岛仔安装文件夹" "$0"
+  nsDialogs::SelectFolderDialog "选择 HDAO 安装文件夹" "$0"
   Pop $0
   ${If} $0 != "error"
     StrCpy $INSTDIR $0
@@ -255,7 +255,12 @@ Section "安装"
   Call ValidateDirectory
   SetOutPath "$INSTDIR"
   SetOverwrite on
-  File /oname=daozai.exe "${SOURCE_EXE}"
+  File /oname=hdao.exe "${SOURCE_EXE}"
+  SetOutPath "$INSTDIR\core"
+  File "${PROJECT_DIR}\core\mihomo.exe"
+  File "${PROJECT_DIR}\core\wintun.dll"
+  File "${PROJECT_DIR}\core\country.mmdb"
+  SetOutPath "$INSTDIR"
   !insertmacro InstallBundle
   ; 清理旧测试版安装目录中的独立诊断文件。
   Delete "$INSTDIR\收集岛仔诊断.cmd"
@@ -263,31 +268,31 @@ Section "安装"
   RMDir "$INSTDIR\scripts"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   ${If} $DesktopChoice == 1
-    CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\daozai.exe"
+    CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\hdao.exe"
   ${Else}
     Delete "$DESKTOP\${APP_NAME}.lnk"
   ${EndIf}
   ${If} $AutoStartChoice == 1
-    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_ID}" '"$INSTDIR\daozai.exe"'
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_ID}" '"$INSTDIR\hdao.exe"'
   ${Else}
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_ID}"
   ${EndIf}
-  CreateShortcut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\daozai.exe"
-  CreateShortcut "$SMPROGRAMS\${APP_NAME}设置.lnk" "$INSTDIR\daozai.exe" "--settings"
+  CreateShortcut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\hdao.exe"
+  CreateShortcut "$SMPROGRAMS\${APP_NAME}设置.lnk" "$INSTDIR\hdao.exe" "--settings"
   CreateShortcut "$SMPROGRAMS\${APP_NAME}音频插件说明.lnk" "$INSTDIR\plugins\音频插件使用说明.txt"
-  ; 岛仔打不开、卡死时的备用入口；能打开时用「设置 → 关于 → 收集诊断」。
-  CreateShortcut "$SMPROGRAMS\收集${APP_NAME}诊断.lnk" "$INSTDIR\daozai.exe" "--collect-diagnostics" "$INSTDIR\daozai.exe" 0
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP_NAME} Daozai"
+  CreateShortcut "$SMPROGRAMS\收集${APP_NAME}诊断.lnk" "$INSTDIR\hdao.exe" "--collect-diagnostics" "$INSTDIR\hdao.exe" 0
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "HDAO"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${APP_VERSION}"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "岛仔"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "HDAO"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\daozai.exe,0"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\hdao.exe,0"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
-  ; 登记岛仔自己文件的大小（KB），软件管家就不会去统计整个安装文件夹。
-  ${GetSize} "$INSTDIR" "/M=daozai.exe /S=0K /G=0" $0 $1 $2
+  ${GetSize} "$INSTDIR" "/M=hdao.exe /S=0K /G=0" $0 $1 $2
+  ${GetSize} "$INSTDIR\core" "/S=0K /G=0" $4 $1 $2
+  IntOp $0 $0 + $4
   ${GetSize} "$INSTDIR" "/M=Uninstall.exe /S=0K /G=0" $3 $1 $2
   IntOp $0 $0 + $3
   IntOp $0 $0 + ${BUNDLE_SIZE_KB}
@@ -302,9 +307,12 @@ FunctionEnd
 
 Section "Uninstall"
   Call un.CheckClosed
+  Delete "$INSTDIR\hdao.exe"
   Delete "$INSTDIR\daozai.exe"
-  Delete "$INSTDIR\daozai-previous.exe"
-  Delete "$INSTDIR\daozai-v0.2-backup.exe"
+  Delete "$INSTDIR\core\mihomo.exe"
+  Delete "$INSTDIR\core\wintun.dll"
+  Delete "$INSTDIR\core\country.mmdb"
+  RMDir "$INSTDIR\core"
   !insertmacro UninstallBundle
   Delete "$INSTDIR\uninstall.ps1"
   Delete "$INSTDIR\收集岛仔诊断.cmd"
@@ -317,10 +325,9 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${APP_NAME}音频插件说明.lnk"
   Delete "$SMPROGRAMS\收集${APP_NAME}诊断.lnk"
   ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_ID}"
-  ${If} $0 == '"$INSTDIR\daozai.exe"'
+  ${If} $0 == '"$INSTDIR\hdao.exe"'
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_ID}"
   ${EndIf}
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
-  ; 只移除空的安装目录，用户数据和用户自行放入的文件都保留。
   RMDir "$INSTDIR"
 SectionEnd
