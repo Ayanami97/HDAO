@@ -13,10 +13,10 @@ BEGIN
     BEGIN
         BLOCK "080404b0"
         BEGIN
-            VALUE "FileDescription", "岛仔"
-            VALUE "InternalName", "Daozai"
-            VALUE "OriginalFilename", "daozai.exe"
-            VALUE "ProductName", "岛仔 Daozai"
+            VALUE "FileDescription", "HDAO"
+            VALUE "InternalName", "HDAO"
+            VALUE "OriginalFilename", "hdao.exe"
+            VALUE "ProductName", "HDAO"
             VALUE "ProductVersion", "0.6.73"
             VALUE "FileVersion", "0.6.73"
         END

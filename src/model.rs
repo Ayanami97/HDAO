@@ -74,11 +74,40 @@ fn env_dir(key: &str) -> PathBuf {
     PathBuf::from(std::env::var(key).unwrap_or_else(|_| ".".into()))
 }
 
+pub fn migrate_from_daozai_if_needed(target: &Path, legacy: &Path) {
+    if target.exists() || !legacy.is_dir() {
+        return;
+    }
+    fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+        fs::create_dir_all(dst)?;
+        for entry in fs::read_dir(src)? {
+            let entry = entry?;
+            let ty = entry.file_type()?;
+            let to = dst.join(entry.file_name());
+            if ty.is_dir() {
+                copy_dir_recursive(&entry.path(), &to)?;
+            } else if ty.is_file() {
+                let _ = fs::copy(entry.path(), &to);
+            }
+        }
+        Ok(())
+    }
+    let _ = copy_dir_recursive(legacy, target);
+}
+
 pub fn config_dir() -> PathBuf {
+    if let Ok(root) = std::env::var("HDAO_DATA_DIR") {
+        return PathBuf::from(root);
+    }
     if let Ok(root) = std::env::var("DAOZAI_DATA_DIR") {
         return PathBuf::from(root);
     }
-    env_dir("APPDATA").join("Daozai")
+    let appdata = env_dir("APPDATA");
+    let target = appdata.join("HDAO");
+    let legacy = appdata.join("Daozai");
+    static MIGRATED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    MIGRATED.get_or_init(|| migrate_from_daozai_if_needed(&target, &legacy));
+    target
 }
 
 fn read_kv(path: &Path) -> Vec<(String, String)> {
@@ -1275,6 +1304,31 @@ mod tests {
         assert_eq!(human_size(1024), "1.0 KB");
         assert_eq!(human_size(1536 * 1024), "1.5 MB");
         assert_eq!(human_size(2 * 1024 * 1024 * 1024), "2.0 GB");
+    }
+
+    #[test]
+    fn migrate_from_daozai_if_needed_copies_once_without_overwriting() {
+        let base = std::env::temp_dir().join(format!(
+            "hdao-migrate-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let legacy = base.join("Daozai");
+        let target = base.join("HDAO");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join("settings.txt"), "pet=1\n").unwrap();
+
+        migrate_from_daozai_if_needed(&target, &legacy);
+        assert_eq!(fs::read_to_string(target.join("settings.txt")).unwrap(), "pet=1\n");
+
+        fs::write(target.join("settings.txt"), "pet=0\n").unwrap();
+        migrate_from_daozai_if_needed(&target, &legacy);
+        assert_eq!(fs::read_to_string(target.join("settings.txt")).unwrap(), "pet=0\n");
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

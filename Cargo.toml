@@ -3,16 +3,16 @@ name = "daozai"
 version = "0.6.73"
 edition = "2021"
 license = "GPL-3.0-only"
-description = "岛仔：Windows 顶部的桌面伙伴与信息岛"
-repository = "https://github.com/Ayanami97/daozai"
-default-run = "daozai"
+description = "HDAO：Windows 顶部的桌面信息岛与内置 Mihomo 代理工具"
+repository = "https://github.com/Ayanami97/HDAO"
+default-run = "hdao"
 
 [lib]
 name = "daozai"
 path = "src/lib.rs"
 
 [[bin]]
-name = "daozai"
+name = "hdao"
 path = "src/main.rs"
 
 # 无窗口演示录制器：脚本驱动 + 软件光栅化，输出 RGBA 帧流给 ffmpeg。

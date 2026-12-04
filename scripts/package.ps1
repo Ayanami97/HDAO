@@ -21,7 +21,7 @@ try {
             Remove-Item Env:DAOZAI_TEST_BUILD, Env:DAOZAI_BUILD_LABEL -ErrorAction SilentlyContinue
             $trimFlags = $privatePaths | ForEach-Object { '"/d1trimfile:' + $_ + '"' }
             $env:CL = (@($originalCL) + $trimFlags) -join ' '
-            cargo +stable-x86_64-pc-windows-msvc build --locked --release --features sdk-js,sdk-material --bin daozai --target x86_64-pc-windows-msvc
+            cargo +stable-x86_64-pc-windows-msvc build --locked --release --features sdk-js,sdk-material --bin hdao --target x86_64-pc-windows-msvc
             if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
         } finally {
             $env:CL = $originalCL
@@ -30,7 +30,7 @@ try {
         }
     }
     if (-not $Executable) {
-        $Executable = Join-Path $targetDirectory 'x86_64-pc-windows-msvc\release\daozai.exe'
+        $Executable = Join-Path $targetDirectory 'x86_64-pc-windows-msvc\release\hdao.exe'
     }
     $binary = Get-Item -LiteralPath $Executable
     & (Join-Path $PSScriptRoot 'check-runtime.ps1') -Executable $binary.FullName
@@ -49,13 +49,24 @@ try {
         else { $NsisCompiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe' }
     }
     if (-not (Test-Path -LiteralPath $NsisCompiler)) { throw 'NSIS compiler not found; install NSIS or pass -NsisCompiler' }
-    $packageName = "Daozai-v$version-windows-x64"
+    $packageName = "HDAO-v$version-windows-x64"
     if (-not $OutputDirectory) { $OutputDirectory = Join-Path $projectRoot 'dist' }
     $outputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
     $stagingDirectory = Join-Path $outputDirectory $packageName
     if (Test-Path -LiteralPath $stagingDirectory) { throw 'Package directory already exists' }
     New-Item -ItemType Directory -Path $stagingDirectory -Force | Out-Null
-    Copy-Item -LiteralPath $binary.FullName -Destination (Join-Path $stagingDirectory 'daozai.exe')
+    Copy-Item -LiteralPath $binary.FullName -Destination (Join-Path $stagingDirectory 'hdao.exe')
+    $coreDir = Join-Path $projectRoot 'core'
+    if (Test-Path -LiteralPath $coreDir) {
+        $dstCore = Join-Path $stagingDirectory 'core'
+        New-Item -ItemType Directory -Path $dstCore -Force | Out-Null
+        foreach ($asset in @('mihomo.exe', 'wintun.dll', 'country.mmdb')) {
+            $srcAsset = Join-Path $coreDir $asset
+            if (Test-Path -LiteralPath $srcAsset) {
+                Copy-Item -LiteralPath $srcAsset -Destination (Join-Path $dstCore $asset) -Force
+            }
+        }
+    }
     # ZIP 保留给免安装使用和应用内更新；普通用户只需下载安装 EXE。
     foreach ($file in (Get-Content -LiteralPath (Join-Path $projectRoot 'installer\bundle-files.txt') -Encoding UTF8)) {
         $destination = Join-Path $stagingDirectory $file
@@ -64,7 +75,7 @@ try {
     }
     # 免安装包没有开始菜单：附带一个只调用 daozai.exe --collect-diagnostics 的 cmd，岛仔打不开时双击收集。
     Copy-Item -LiteralPath (Join-Path $projectRoot 'installer\收集岛仔诊断.cmd') -Destination $stagingDirectory
-    $setup = Join-Path $outputDirectory "Daozai-Setup-v$version-x64.exe"
+    $setup = Join-Path $outputDirectory "HDAO-Setup-v$version-x64.exe"
     $bundleInclude = Join-Path $outputDirectory ('bundle-' + [Guid]::NewGuid().ToString('N') + '.nsh')
     try {
         & (Join-Path $projectRoot 'installer\write-bundle-include.ps1') -OutputPath $bundleInclude
