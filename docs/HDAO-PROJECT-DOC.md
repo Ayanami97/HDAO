@@ -1,6 +1,6 @@
 # HDAO 项目文档
 
-> **版本**：v0.7.0  
+> **版本**：v0.7.1\
 > **仓库地址**：https://github.com/Ayanami97/HDAO  
 > **平台支持**：Windows 10 / Windows 11（x64）  
 > **技术栈**：Rust + `eframe` / `egui` 0.31 + Win32 API + 内置 Mihomo（Clash.Meta）内核  
@@ -60,7 +60,7 @@ flowchart LR
 
 | 路径 | 职责说明 |
 |---|---|
-| `Cargo.toml` / `app.rc` | Rust 工程配置、二进制目标 `hdao`（v0.7.0）及 Windows 版本资源 |
+| `Cargo.toml` / `app.rc` | Rust 工程配置、二进制目标 `hdao`（v0.7.1）及 Windows 版本资源 |
 | `src/main.rs` | 程序入口、主窗口宿主、后台模块对齐、退出与重启生命周期 |
 | `src/app.rs` | 信息岛主状态机、展开尺寸（`expanded_width`/`expanded_height`）、页面路由与托盘退出回调 |
 | `src/extras.rs` | 「HDAO 设置」独立窗口、左侧栏分组与通用设置卡片组件 |
@@ -93,7 +93,7 @@ flowchart LR
 
 ---
 
-### 4.1 代理交互与性能（待验收，尚未发布）
+### 4.1 代理交互与性能
 
 - **内核生命周期**：开关 TUN、切换订阅及手动启停由 `src/clash_ui.rs` 的后台生命周期任务执行。界面只读取最近状态；同一时间只允许一个生命周期操作。退出时与后台任务串行收尾；禁用再启用卡片时，托盘会跟踪新的内核状态。未启动托管内核时，退出不会按默认端口关闭其他应用的代理。
 - **失败处理**：`src/clash_core.rs` 先校验候选 YAML，再停止现有进程。校验失败不动运行中的配置；新进程启动失败时，尝试还原并重启原配置。显式切订阅只有在内核启动成功后才更新选中项。真实重启仍可能短暂断开网络，不是热重载。
@@ -153,7 +153,7 @@ cargo test --lib --features sdk-js,sdk-material -- --test-threads=1
 # 编译 Release 主程序（输出至 target/x86_64-pc-windows-msvc/release/hdao.exe）
 cargo build --release --features sdk-js,sdk-material --bin hdao --target x86_64-pc-windows-msvc
 
-# 使用 NSIS 打包安装程序（输出至 dist/HDAO-Setup-v0.7.0-x64.exe）
+# 使用 NSIS 打包安装程序（输出至 dist/HDAO-Setup-v0.7.1-x64.exe）
 $compiler = .\scripts\get-nsis.ps1 -Directory "$env:TEMP\hdao-nsis"
 .\scripts\package.ps1 -SkipBuild -Executable "target\x86_64-pc-windows-msvc\release\hdao.exe" -NsisCompiler $compiler
 ```

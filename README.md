@@ -12,12 +12,12 @@
 
 Windows 桌面信息岛，抬眼就能看消息、歌词、日程、天气、系统性能、蓝牙电量和 AI 额度。
 
-[![最新版本](https://img.shields.io/github/v/release/Ayanami97/daozai?color=7955b8&label=最新版本)](https://github.com/Ayanami97/daozai/releases/latest)
+[![最新版本](https://img.shields.io/github/v/release/Ayanami97/daozai?color=7955b8&label=最新版本)](https://github.com/Ayanami97/HDAO/releases/latest)
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4)](#下载安装)
 [![开源许可](https://img.shields.io/badge/License-GPL--3.0-3cbf91)](LICENSE)
 [![Rust 与 egui](https://img.shields.io/badge/Rust-egui-8b6ca8)](#从源码构建与参与开发)
 
-**[下载 Windows 版](https://github.com/Ayanami97/daozai/releases/latest)** · [使用指南](docs/USAGE.md) · [更新记录](CHANGELOG.md) · [反馈问题](https://github.com/Ayanami97/daozai/issues)
+**[下载 Windows 版](https://github.com/Ayanami97/HDAO/releases/latest)** · [使用指南](docs/USAGE.md) · [更新记录](CHANGELOG.md) · [反馈问题](https://github.com/Ayanami97/daozai/issues)
 
 </div>
 
@@ -178,17 +178,17 @@ Windows 桌面信息岛，抬眼就能看消息、歌词、日程、天气、系
 
 ## 下载安装
 
-前往 **[最新正式版](https://github.com/Ayanami97/daozai/releases/latest)**，按使用习惯选择：
+前往 **[最新正式版](https://github.com/Ayanami97/HDAO/releases/latest)**，按使用习惯选择：
 
 | 下载文件 | 使用方式 |
 | --- | --- |
-| `Daozai-Setup-v版本号-x64.exe` | **推荐**。双击安装，可选择安装位置、桌面快捷方式和开机自启 |
-| `Daozai-v版本号-windows-x64.zip` | 免安装。完整解压后运行 `daozai.exe`，用户数据仍保存在应用数据目录 |
+| `HDAO-Setup-v版本号-x64.exe` | **推荐**。双击安装，可选择安装位置、桌面快捷方式和开机自启 |
+| `HDAO-v版本号-windows-x64.zip` | 免安装。完整解压后运行 `hdao.exe`，用户数据仍保存在应用数据目录 |
 | `SHA256SUMS.txt` | 下载校验，可用 PowerShell `Get-FileHash -Algorithm SHA256` 比对 |
 
 首次安装默认创建桌面快捷方式、不开机自启。安装后从小岛或托盘打开设置，选择需要的功能和连接。
 
-在「设置 → 关于 → 检查更新」中可下载并校验本仓库的新版本，也可从 GitHub Releases 下载安装程序。安装器与原版岛仔共用应用标识，覆盖安装会保留原有设置和数据。
+从旧版岛仔或 HDAO v0.7.0 升级到 v0.7.1，请从 GitHub Releases 下载 Windows x64 安装程序手动升级；旧版内置更新器不识别新的 HDAO 压缩包名。升级前请退出正在运行的 HDAO／岛仔。
 
 自动更新提示集中在启动时，稍晚查到的版本可在「关于」查看。需要反馈问题时，可以从设置、开始菜单或免安装包使用「收集岛仔诊断」，直接生成 ZIP 文件。
 

@@ -1,6 +1,6 @@
 [package]
 name = "daozai"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
 license = "GPL-3.0-only"
 description = "HDAO：Windows 顶部的桌面信息岛与内置 Mihomo 代理工具"
