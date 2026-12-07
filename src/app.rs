@@ -1853,12 +1853,11 @@ impl App {
     #[cfg(windows)]
     pub fn start_tray(&self,state:crate::tray::State)->Option<crate::tray::Tray>{
         let layout=self.settings_window.clone();
+        let clash_runtime=self.clash.tray_runtime.clone();
         // 原生文件选择框会占用界面线程，托盘退出时直接保存最近一次观察到的布局。
         crate::tray::Tray::start_with_exit(state,move||{
             layout.lock().unwrap_or_else(|e|e.into_inner()).close();
-            let clash_settings = crate::clash_core::CoreManager::load_settings_from(&crate::clash_profiles::clash_home_dir());
-            crate::clash::system_proxy::disable_if_owned(clash_settings.mixed_port);
-            crate::clash_core::cleanup_elevated_on_exit();
+            clash_runtime.lock().unwrap_or_else(|e|e.into_inner()).shutdown();
         })
     }
 
@@ -1954,7 +1953,7 @@ impl App {
                     self.mihome=Default::default();
                     self.pending.retain(|cmd|!matches!(cmd,Cmd::MiHome(_)));
                 }
-                CLASH_PAGE=>self.clash=Default::default(),
+                CLASH_PAGE=>self.clash.reset_module(),
                 _=>{}
             }
             self.clear_module_reminders(page);

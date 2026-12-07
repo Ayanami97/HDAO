@@ -198,8 +198,6 @@ pub enum Command {
     Refresh,
     SetMode(String),
     Select { group: String, proxy: String },
-    TestProxy { proxy: String, url: String },
-    TestGroup { group: String, url: String },
     CloseAllConnections,
 }
 
@@ -340,9 +338,48 @@ fn rate(current: u64, previous: u64, seconds: f64) -> u64 {
     (current.saturating_sub(previous) as f64 / seconds) as u64
 }
 
+pub(crate) enum DelayTarget {
+    Proxy(String),
+    Group(String),
+}
+
+struct DelayRequest {
+    target: DelayTarget,
+    url: String,
+    nodes: Vec<String>,
+}
+
+pub(crate) struct DelayResult {
+    pub states: HashMap<String, DelayState>,
+    pub error: Option<String>,
+}
+
+impl Client {
+    fn run_delay(&self, request: DelayRequest) -> DelayResult {
+        match request.target {
+            DelayTarget::Proxy(proxy) => {
+                let result = self.test_proxy_delay(&proxy, &request.url);
+                DelayResult { states: HashMap::from([(proxy, result)]), error: None }
+            }
+            DelayTarget::Group(group) => {
+                let (mut states, error) = match self.test_group_delay(&group, &request.url) {
+                    Ok(states) => (states, None),
+                    Err(error) => (HashMap::new(), Some(error)),
+                };
+                for node in request.nodes {
+                    states.entry(node).or_insert(DelayState::Timeout);
+                }
+                DelayResult { states, error }
+            }
+        }
+    }
+}
+
 pub struct Service {
     pub rx: mpsc::Receiver<Snapshot>,
     pub tx: mpsc::Sender<Command>,
+    delay_tx: mpsc::SyncSender<DelayRequest>,
+    pub(crate) delay_rx: mpsc::Receiver<DelayResult>,
     stop: Arc<AtomicBool>,
     sleeping: Arc<AtomicBool>,
 }
@@ -350,6 +387,17 @@ impl Service {
     pub fn start(config: Config) -> Self {
         let (tx, commands) = mpsc::channel();
         let (updates, rx) = mpsc::channel();
+        let (delay_tx, delays) = mpsc::sync_channel(1);
+        let (delay_updates, delay_rx) = mpsc::channel();
+        let delay_config = config.clone();
+        std::thread::spawn(move || {
+            let Ok(client) = Client::new(delay_config) else { return };
+            while let Ok(request) = delays.recv() {
+                if delay_updates.send(client.run_delay(request)).is_err() {
+                    break;
+                }
+            }
+        });
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let sleeping = Arc::new(AtomicBool::new(false));
@@ -362,7 +410,6 @@ impl Service {
             let mut snapshot = Snapshot::default();
             let mut previous: Option<(Instant, u64, u64)> = None;
             let mut command = Some(Command::Refresh);
-            let mut cached_delays: HashMap<String, DelayState> = HashMap::new();
             while !stopped.load(Ordering::Relaxed) {
                 snapshot.busy = true;
                 let _ = updates.send(snapshot.clone());
@@ -370,48 +417,6 @@ impl Service {
                     Command::Refresh => Ok(()),
                     Command::SetMode(mode) => client.set_mode(&mode),
                     Command::Select { group, proxy } => client.select(&group, &proxy),
-                    Command::TestProxy { proxy, url } => {
-                        cached_delays.insert(proxy.clone(), DelayState::Testing);
-                        snapshot.delays = cached_delays.clone();
-                        let _ = updates.send(snapshot.clone());
-                        let result = client.test_proxy_delay(&proxy, &url);
-                        cached_delays.insert(proxy, result);
-                        Ok(())
-                    }
-                    Command::TestGroup { group, url } => {
-                        if let Some(g) = snapshot.groups.iter().find(|g| g.name == group) {
-                            for node in &g.options {
-                                cached_delays.insert(node.clone(), DelayState::Testing);
-                            }
-                            snapshot.delays = cached_delays.clone();
-                            let _ = updates.send(snapshot.clone());
-                        }
-                        match client.test_group_delay(&group, &url) {
-                            Ok(map) => {
-                                if let Some(g) = snapshot.groups.iter().find(|g| g.name == group) {
-                                    for node in &g.options {
-                                        if let Some(state) = map.get(node) {
-                                            cached_delays.insert(node.clone(), *state);
-                                        } else {
-                                            cached_delays.insert(node.clone(), DelayState::Timeout);
-                                        }
-                                    }
-                                }
-                                for (k, v) in map {
-                                    cached_delays.insert(k, v);
-                                }
-                                Ok(())
-                            }
-                            Err(e) => {
-                                for v in cached_delays.values_mut() {
-                                    if *v == DelayState::Testing {
-                                        *v = DelayState::Timeout;
-                                    }
-                                }
-                                Err(e)
-                            }
-                        }
-                    }
                     Command::CloseAllConnections => client.close_all_connections(),
                 };
                 if stopped.load(Ordering::Relaxed) { break; }
@@ -425,7 +430,6 @@ impl Service {
                             next.download_rate = rate(next.download_total, down, seconds);
                         }
                         previous = Some((now, next.upload_total, next.download_total));
-                        next.delays = cached_delays.clone();
                         snapshot = next;
                     },
                     Err(error) => {
@@ -452,7 +456,11 @@ impl Service {
                 }
             }
         });
-        Self { rx, tx, stop, sleeping }
+        Self { rx, tx, delay_tx, delay_rx, stop, sleeping }
+    }
+
+    pub(crate) fn try_test(&self, target: DelayTarget, url: String, nodes: Vec<String>) -> bool {
+        self.delay_tx.try_send(DelayRequest { target, url, nodes }).is_ok()
     }
 
     pub fn set_sleeping(&self, sleeping: bool) { self.sleeping.store(sleeping, Ordering::Relaxed); }
@@ -462,6 +470,87 @@ impl Drop for Service { fn drop(&mut self) { self.stop.store(true, Ordering::Rel
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn can_switch_nodes_while_group_delay_request_is_pending() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let (probing, probe_started) = mpsc::channel();
+        let (release_probe, wait_for_release) = mpsc::channel();
+        let (selected, selection_seen) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let mut wait_for_release = Some(wait_for_release);
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while Instant::now() < deadline {
+                let (socket, _) = match listener.accept() {
+                    Ok(pair) => pair,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(e) => panic!("mock controller accept: {e}"),
+                };
+                socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut reader = BufReader::new(socket.try_clone().unwrap());
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() { break; }
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse::<usize>().unwrap();
+                        }
+                    }
+                }
+                if length > 0 { reader.read_exact(&mut vec![0; length]).unwrap(); }
+                let reply = |mut socket: std::net::TcpStream, body: &str| {
+                    write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+                };
+                if request.starts_with("GET /group/G/delay?") {
+                    let wait = wait_for_release.take().unwrap();
+                    let probing = probing.clone();
+                    std::thread::spawn(move || {
+                        probing.send(()).unwrap();
+                        if wait.recv_timeout(Duration::from_secs(5)).is_ok() { reply(socket, r#"{"B":42}"#); }
+                    });
+                    continue;
+                }
+                let body = if request.starts_with("GET /version ") { r#"{"version":"test"}"# }
+                else if request.starts_with("GET /configs ") { r#"{"mode":"rule"}"# }
+                else if request.starts_with("GET /proxies ") { r#"{"proxies":{"G":{"type":"Selector","now":"A","all":["A","B"]}}}"# }
+                else if request.starts_with("GET /proxies/G ") { r#"{"type":"Selector","now":"A","all":["A","B"]}"# }
+                else if request.starts_with("PUT /proxies/G ") {
+                    selected.send(()).unwrap();
+                    "{}"
+                } else { r#"{"uploadTotal":0,"downloadTotal":0,"connections":[]}"# };
+                reply(socket, body);
+                if request.starts_with("PUT /proxies/G ") { break; }
+            }
+        });
+        let service = Service::start(Config { endpoint: format!("http://{address}"), secret: String::new() });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let snapshot = service.rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap();
+            if snapshot.connected { break; }
+        }
+        assert!(service.try_test(DelayTarget::Group("G".into()), "https://example.com".into(), vec!["A".into(), "B".into()]));
+        probe_started.recv_timeout(Duration::from_secs(2)).unwrap();
+        service.tx.send(Command::Select { group: "G".into(), proxy: "B".into() }).unwrap();
+        let switched = selection_seen.recv_timeout(Duration::from_secs(2));
+        release_probe.send(()).unwrap();
+        switched.expect("node selection must reach Mihomo before the pending delay test finishes");
+        let result = service.delay_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(result.states["B"], DelayState::Ms(42));
+        assert_eq!(result.states["A"], DelayState::Timeout);
+        server.join().unwrap();
+    }
+
     #[test]
     fn local_yaml_import_reads_only_top_level_connection_fields() {
         let config=parse_local_config("\u{feff}mixed-port: 7890\nproxies:\n  secret: unrelated\n  external-controller: remote.invalid\nexternal-controller: 127.0.0.1:4468 # local controller\nsecret: test#not-a-comment # real comment\n").unwrap();

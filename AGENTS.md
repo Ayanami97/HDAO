@@ -53,3 +53,7 @@
 桌面「岛仔－当前测试版」只运行 `test/acceptance` 的编译结果，快捷方式指向测试分支工作树 `D:\daozai-build\worktrees\acceptance` 里的 `target/x86_64-pc-windows-msvc/release/daozai.exe`。任何会话都不用自己的分支或 `main` 直接覆盖测试版。
 
 交付步骤：把改动合进 `test/acceptance`，在该工作树跑测试，再以 `DAOZAI_TEST_BUILD=1` 编译 release。交付前核对快捷方式目标和文件哈希；如果岛仔正在运行，切换到新程序并核对进程路径。后续交付沿用同一入口，不另建临时交付目录。
+
+# HDAO 代理维护
+
+修改内置代理前先看 [HDAO 项目文档 §4.1](docs/HDAO-PROJECT-DOC.md#41-代理交互与性能待验收尚未发布)，保持启停与测速互不阻塞，并在同一改动中补记验证结果。
