@@ -110,7 +110,7 @@ pub(crate) fn set_enabled(port: u16, enable: bool) -> Result<Toggle, String> {
     if !enable && current.flags & PROXY != 0 && !same_server(current.server.trim(), port) {
         return Err("Windows 正在使用其他手动代理".into());
     }
-    let server = enable.then(|| format!("127.0.0.1:{port}"));
+    let server = if enable { Some(format!("127.0.0.1:{port}")) } else { Some(String::new()) };
     let bypass = enable.then(|| LAN_BYPASS.to_owned());
     platform::write_with_bypass(current.new_flags(enable), server, bypass)?;
     read_for_port(port)
@@ -123,7 +123,7 @@ pub(crate) fn should_disable_on_exit(current: &ManualProxy, port: u16) -> bool {
 pub(crate) fn disable_if_owned(port: u16) {
     if let Ok(current) = platform::read() {
         if should_disable_on_exit(&current, port) {
-            let _ = platform::write_with_bypass(current.new_flags(false), None, None);
+            let _ = platform::write_with_bypass(current.new_flags(false), Some(String::new()), None);
         }
     }
 }
