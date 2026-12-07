@@ -111,8 +111,9 @@ impl CoreRuntime {
         if self.closing.swap(true, Ordering::AcqRel) { return; }
         // Only the exit path waits for the lifecycle worker.
         let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
-        let port = core.active_endpoint().map_or(core.settings().mixed_port, |ep| ep.mixed_port);
-        system_proxy::disable_if_owned(port);
+        if let Some(ep) = core.active_endpoint() {
+            system_proxy::disable_if_owned(ep.mixed_port);
+        }
         core.stop();
     }
 }
@@ -427,8 +428,9 @@ impl State {
                     (result, profile)
                 }
                 CoreAction::Stop => {
-                    let port = core.active_endpoint().map_or(core.settings().mixed_port, |ep| ep.mixed_port);
-                    system_proxy::disable_if_owned(port);
+                    if let Some(ep) = core.active_endpoint() {
+                        system_proxy::disable_if_owned(ep.mixed_port);
+                    }
                     core.stop();
                     (Ok(()), None)
                 }
