@@ -131,7 +131,8 @@ struct CoreOutcome {
 }
 
 pub(crate) struct State {
-    pub(crate) runtime: Arc<CoreRuntime>,
+    runtime: Arc<CoreRuntime>,
+    pub(crate) tray_runtime: Arc<Mutex<Arc<CoreRuntime>>>,
     settings: CoreSettings,
     active_endpoint: Option<RuntimeEndpoint>,
     pending_core: Option<mpsc::Receiver<CoreOutcome>>,
@@ -160,8 +161,10 @@ impl Default for State {
     fn default() -> Self {
         let core = CoreManager::default();
         let settings = core.settings().clone();
+        let runtime = Arc::new(CoreRuntime { core: Mutex::new(core), closing: AtomicBool::new(false) });
         Self {
-            runtime: Arc::new(CoreRuntime { core: Mutex::new(core), closing: AtomicBool::new(false) }),
+            tray_runtime: Arc::new(Mutex::new(Arc::clone(&runtime))),
+            runtime,
             settings,
             active_endpoint: None,
             pending_core: None,
@@ -250,6 +253,19 @@ pub(crate) fn bytes(value: u64) -> String {
 }
 
 impl State {
+    pub(crate) fn reset_module(&mut self) {
+        // The tray keeps this slot for the entire app lifetime. Module
+        // re-enable must replace the runtime in the slot, not the slot itself.
+        let slot = Arc::clone(&self.tray_runtime);
+        let mut current = slot.lock().unwrap_or_else(|e| e.into_inner());
+        self.service = None;
+        self.runtime.shutdown();
+        let mut next = Self::default();
+        next.tray_runtime = Arc::clone(&slot);
+        *current = Arc::clone(&next.runtime);
+        *self = next;
+    }
+
     #[cfg(test)]
     pub(crate) fn preview(snapshot: Snapshot, _config_open: bool) -> Self {
         let mut s = Self::default();
@@ -994,6 +1010,18 @@ mod tests {
         assert!(state.service.is_none());
         assert!(!state.initialized);
         assert!(!state.manager_open);
+    }
+
+    #[test]
+    fn clash_module_reset_keeps_tray_pointed_at_new_runtime() {
+        let mut state = State::default();
+        let tray = Arc::clone(&state.tray_runtime);
+        let old = Arc::clone(&state.runtime);
+        state.reset_module();
+        assert!(old.closing.load(Ordering::Acquire));
+        assert!(!state.runtime.closing.load(Ordering::Acquire));
+        assert!(!Arc::ptr_eq(&old, &state.runtime));
+        assert!(Arc::ptr_eq(&tray.lock().unwrap(), &state.runtime));
     }
 
     #[test]
