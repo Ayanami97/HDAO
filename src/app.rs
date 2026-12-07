@@ -1858,6 +1858,7 @@ impl App {
             layout.lock().unwrap_or_else(|e|e.into_inner()).close();
             let clash_settings = crate::clash_core::CoreManager::load_settings_from(&crate::clash_profiles::clash_home_dir());
             crate::clash::system_proxy::disable_if_owned(clash_settings.mixed_port);
+            crate::clash_core::cleanup_elevated_on_exit();
         })
     }
 

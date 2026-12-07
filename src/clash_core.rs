@@ -41,12 +41,67 @@ impl Default for CoreSettings {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeEndpoint {
     pub endpoint: String,
     pub secret: String,
     pub mixed_port: u16,
     pub tun_enabled: bool,
+}
+
+fn elevated_state_path(home_dir: &Path) -> PathBuf {
+    home_dir.join("elevated-controller.json")
+}
+
+pub fn disable_tun_via_api(ep: &RuntimeEndpoint) -> Result<(), String> {
+    let agent = ureq::AgentBuilder::new()
+        .try_proxy_from_env(false)
+        .redirects(0)
+        .timeout_connect(Duration::from_secs(1))
+        .timeout(Duration::from_secs(2))
+        .build();
+    let mut req = agent
+        .request("PATCH", &format!("{}/configs", ep.endpoint))
+        .set("Content-Type", "application/json");
+    if !ep.secret.is_empty() {
+        req = req.set("Authorization", &format!("Bearer {}", ep.secret));
+    }
+    req.send_string(r#"{"tun":{"enable":false}}"#)
+        .map_err(|e| format!("关闭 TUN 失败：{e}"))?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn terminate_elevated_mihomo(home_dir: &Path) {
+    let mut cmd = Command::new("taskkill");
+    cmd.args(["/F", "/IM", "mihomo.exe"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(0x08000000);
+    let ok = cmd.status().is_ok_and(|s| s.success());
+    if !ok && !CoreManager::is_elevated() {
+        let _ = win_elevate::launch_hidden_runas(
+            Path::new("taskkill.exe"),
+            "/F /IM mihomo.exe",
+            home_dir,
+        );
+    }
+}
+
+pub fn cleanup_elevated_on_exit() {
+    let home_dir = crate::clash_profiles::clash_home_dir();
+    let state_path = elevated_state_path(&home_dir);
+    let Ok(bytes) = std::fs::read(&state_path) else {
+        return;
+    };
+    let _ = std::fs::remove_file(&state_path);
+    if let Ok(ep) = serde_json::from_slice::<RuntimeEndpoint>(&bytes) {
+        let _ = disable_tun_via_api(&ep);
+    }
+    #[cfg(windows)]
+    terminate_elevated_mihomo(&home_dir);
 }
 
 fn yaml_key(s: &str) -> serde_yaml::Value {
@@ -417,6 +472,9 @@ impl CoreManager {
                 mixed_port: self.settings.mixed_port,
                 tun_enabled: true,
             };
+            if let Ok(raw) = serde_json::to_vec(&ep) {
+                let _ = crate::model::atomic_write(&elevated_state_path(home_dir), &raw);
+            }
             self.endpoint = Some(ep.clone());
             Ok(ep)
         }
@@ -432,23 +490,21 @@ impl CoreManager {
             let _ = child.kill();
             let _ = child.wait();
         }
+        let ep = self.endpoint.take();
         #[cfg(windows)]
         {
             self.job = None;
             if self.elevated_active {
-                // Attempt to terminate the elevated mihomo.exe cleanly if still running.
-                let mut cmd = Command::new("taskkill");
-                cmd.args(["/F", "/IM", "mihomo.exe"])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null());
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x08000000);
-                let _ = cmd.status();
+                let home_dir = crate::clash_profiles::clash_home_dir();
+                let _ = std::fs::remove_file(elevated_state_path(&home_dir));
+                if let Some(ref ep) = ep {
+                    let _ = disable_tun_via_api(ep);
+                }
+                terminate_elevated_mihomo(&home_dir);
                 self.elevated_active = false;
             }
         }
-        self.endpoint = None;
+        let _ = ep;
     }
 
     pub fn is_running(&mut self) -> bool {
@@ -695,5 +751,45 @@ rules:
 
         let _ = std::fs::remove_dir_all(&src);
         let _ = std::fs::remove_dir_all(&dst);
+    }
+
+    #[test]
+    fn disable_tun_via_api_patches_configs_with_bearer_secret() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                head.push_str(&line);
+            }
+            let len = head
+                .lines()
+                .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|n| n.trim().parse::<usize>().ok()))
+                .unwrap_or(0);
+            let mut body = vec![0u8; len];
+            reader.read_exact(&mut body).unwrap();
+            let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            format!("{head}{}", String::from_utf8_lossy(&body))
+        });
+        let ep = RuntimeEndpoint {
+            endpoint: format!("http://{addr}"),
+            secret: "my-secret".into(),
+            mixed_port: 7890,
+            tun_enabled: true,
+        };
+        disable_tun_via_api(&ep).unwrap();
+        let req = handle.join().unwrap();
+        assert!(req.starts_with("PATCH /configs "));
+        assert!(req.contains("Authorization: Bearer my-secret"));
+        assert!(req.contains(r#"{"tun":{"enable":false}}"#));
     }
 }
