@@ -1,8 +1,8 @@
 //! HDAO 内置 Mihomo 代理信息岛卡片与状态调度。
 use crate::{
     app::{App, Cmd, Env, CLASH_PAGE},
-    clash::{self, Command, Config, DelayState, Snapshot},
-    clash_core::CoreManager,
+    clash::{self, Command, Config, DelayState, DelayTarget, Snapshot},
+    clash_core::{CoreManager, CoreSettings, RuntimeEndpoint},
     clash_profiles::{clash_home_dir, ProfileMeta, ProfileStore},
     paint::{Card, H},
     theme::{self, W},
@@ -11,7 +11,7 @@ use crate::clash::system_proxy::{self, Toggle};
 use eframe::egui::{self, Color32};
 use std::{
     path::PathBuf,
-    sync::mpsc,
+    sync::{mpsc, Arc, Mutex, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant},
 };
 
@@ -101,8 +101,41 @@ enum AsyncOpOutcome {
     },
 }
 
+pub(crate) struct CoreRuntime {
+    core: Mutex<CoreManager>,
+    closing: AtomicBool,
+}
+
+impl CoreRuntime {
+    pub(crate) fn shutdown(&self) {
+        if self.closing.swap(true, Ordering::AcqRel) { return; }
+        // Only the exit path waits for the lifecycle worker.
+        let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+        let port = core.active_endpoint().map_or(core.settings().mixed_port, |ep| ep.mixed_port);
+        system_proxy::disable_if_owned(port);
+        core.stop();
+    }
+}
+
+enum CoreAction {
+    Start { path: PathBuf, tun: Option<bool>, profile: Option<String> },
+    Stop,
+}
+
+struct CoreOutcome {
+    result: Result<(), String>,
+    endpoint: Option<RuntimeEndpoint>,
+    settings: CoreSettings,
+    profile: Option<String>,
+}
+
 pub(crate) struct State {
-    pub(crate) core: CoreManager,
+    pub(crate) runtime: Arc<CoreRuntime>,
+    settings: CoreSettings,
+    active_endpoint: Option<RuntimeEndpoint>,
+    pending_core: Option<mpsc::Receiver<CoreOutcome>>,
+    core_message: Option<String>,
+    testing: bool,
     pub(crate) profiles: ProfileStore,
     pub(crate) service: Option<clash::Service>,
     pub snapshot: Snapshot,
@@ -113,6 +146,7 @@ pub(crate) struct State {
     pub(crate) name_input: String,
     pub(crate) port_input: String,
     pub(crate) sort_by_delay: bool,
+    pub(crate) node_filter: String,
     pub focused: bool,
     group: Option<String>,
     offset: usize,
@@ -123,8 +157,15 @@ pub(crate) struct State {
 
 impl Default for State {
     fn default() -> Self {
+        let core = CoreManager::default();
+        let settings = core.settings().clone();
         Self {
-            core: CoreManager::default(),
+            runtime: Arc::new(CoreRuntime { core: Mutex::new(core), closing: AtomicBool::new(false) }),
+            settings,
+            active_endpoint: None,
+            pending_core: None,
+            core_message: None,
+            testing: false,
             profiles: ProfileStore::default(),
             service: None,
             snapshot: Snapshot::default(),
@@ -135,6 +176,7 @@ impl Default for State {
             name_input: String::new(),
             port_input: "7890".into(),
             sort_by_delay: false,
+            node_filter: String::new(),
             focused: false,
             group: None,
             offset: 0,
@@ -221,16 +263,33 @@ impl State {
         }
         self.initialized = true;
         let home = clash_home_dir();
-        self.core = CoreManager::new();
-        self.port_input = self.core.settings().mixed_port.to_string();
+        self.settings = self.runtime.core.lock().unwrap_or_else(|e| e.into_inner()).settings().clone();
+        self.port_input = self.settings.mixed_port.to_string();
         self.profiles = ProfileStore::load_in(&home);
-        if self.core.settings().auto_start_core && self.profiles.active_yaml_path(&home).is_some() {
+        if self.settings.auto_start_core && self.profiles.active_yaml_path(&home).is_some() {
             self.restart_core(ctx);
         }
     }
 
     pub(crate) fn is_op_busy(&self) -> bool {
-        self.pending_op.is_some()
+        self.pending_op.is_some() || self.pending_core.is_some()
+    }
+
+    pub(crate) fn core_busy(&self) -> bool { self.pending_core.is_some() }
+    pub(crate) fn is_testing(&self) -> bool { self.testing }
+    pub(crate) fn settings(&self) -> &CoreSettings { &self.settings }
+    fn current_port(&self) -> u16 { self.active_endpoint.as_ref().map_or(self.settings.mixed_port, |ep| ep.mixed_port) }
+    fn tun_running(&self) -> bool { self.active_endpoint.as_ref().is_some_and(|ep| ep.tun_enabled) }
+
+    pub(crate) fn recent_logs(&self) -> Vec<String> {
+        self.runtime.core.try_lock().map(|core| core.recent_logs()).unwrap_or_default()
+    }
+
+    pub(crate) fn save_settings(&mut self, settings: CoreSettings) -> Result<(), String> {
+        let mut core = self.runtime.core.try_lock().map_err(|_| "内核正在切换，请稍候")?;
+        core.save_settings(settings.clone())?;
+        self.settings = settings;
+        Ok(())
     }
 
     pub(crate) fn set_message(&mut self, msg: String) {
@@ -238,8 +297,8 @@ impl State {
     }
 
     pub(crate) fn status_banner(&self) -> Option<&str> {
-        self.local_message
-            .as_deref()
+        self.core_message.as_deref()
+            .or(self.local_message.as_deref())
             .filter(|s| !s.is_empty())
             .or_else(|| (!self.snapshot.message.is_empty()).then_some(self.snapshot.message.as_str()))
     }
@@ -253,29 +312,26 @@ impl State {
     }
 
     pub(crate) fn toggle_system_proxy(&mut self, ctx: &egui::Context) {
-        let port = self.core.settings().mixed_port;
+        if self.core_busy() { return; }
+        let port = self.active_endpoint.as_ref().map_or(self.settings.mixed_port, |ep| ep.mixed_port);
         let target = !self.system_proxy_enabled();
         self.system_proxy.operation_error = None;
         self.system_proxy.request(ctx, port, Some(target));
-        let mut settings = self.core.settings().clone();
+        let mut settings = self.settings.clone();
         settings.system_proxy_enabled = target;
-        let _ = self.core.save_settings(settings);
+        let _ = self.save_settings(settings);
     }
 
     pub(crate) fn toggle_tun(&mut self, ctx: &egui::Context) {
-        let mut settings = self.core.settings().clone();
-        settings.tun_enabled = !settings.tun_enabled;
-        if let Err(e) = self.core.save_settings(settings) {
-            self.local_message = Some(e);
-            return;
-        }
-        self.restart_core(ctx);
+        let tun = !self.active_endpoint.as_ref().map_or(self.settings.tun_enabled, |ep| ep.tun_enabled);
+        self.start_active(ctx, Some(tun));
     }
 
     pub(crate) fn set_mode(&mut self, mode: &str) {
-        let mut settings = self.core.settings().clone();
+        if self.core_busy() { return; }
+        let mut settings = self.settings.clone();
         settings.mode = mode.to_owned();
-        let _ = self.core.save_settings(settings);
+        let _ = self.save_settings(settings);
         self.send_command(Command::SetMode(mode.to_owned()));
     }
 
@@ -297,6 +353,7 @@ impl State {
     }
 
     pub(crate) fn send_command(&mut self, command: Command) {
+        if self.core_busy() { return; }
         if let Some(service) = &self.service {
             if service.tx.send(command).is_ok() {
                 self.snapshot.busy = true;
@@ -309,42 +366,126 @@ impl State {
         }
     }
 
-    pub(crate) fn restart_core(&mut self, ctx: &egui::Context) {
-        let home = clash_home_dir();
-        let Some(yaml_path) = self.profiles.active_yaml_path(&home) else {
-            self.local_message = Some("请先导入订阅或本地 YAML 配置".into());
-            return;
-        };
-        match self.core.start_or_reload(&yaml_path) {
-            Ok(ep) => {
-                self.service = Some(clash::Service::start(Config {
-                    endpoint: ep.endpoint,
-                    secret: ep.secret,
-                }));
-                self.snapshot = Snapshot {
-                    busy: true,
-                    tun_enabled: ep.tun_enabled,
-                    ..Default::default()
-                };
-                self.local_message = Some("内置 Mihomo 内核已启动".into());
-                self.system_proxy.request(ctx, ep.mixed_port, None);
-            }
-            Err(e) => {
-                self.service = None;
-                self.snapshot.connected = false;
-                self.snapshot.busy = false;
-                self.local_message = Some(e);
+    pub(crate) fn test_delay(&mut self, target: DelayTarget, nodes: Vec<String>) {
+        if self.testing || self.core_busy() || nodes.is_empty() { return; }
+        if let Some(service) = &self.service {
+            if service.try_test(target, self.settings.delay_test_url.clone(), nodes.clone()) {
+                self.testing = true;
+                for node in nodes { self.snapshot.delays.insert(node, DelayState::Testing); }
             }
         }
     }
 
-    pub(crate) fn stop_core(&mut self) {
-        let port = self.core.settings().mixed_port;
-        system_proxy::disable_if_owned(port);
-        self.service = None;
-        self.core.stop();
-        self.snapshot = Snapshot::default();
-        self.local_message = Some("内置 Mihomo 内核已停止".into());
+    pub(crate) fn restart_core(&mut self, ctx: &egui::Context) {
+        self.start_active(ctx, None);
+    }
+
+    fn start_active(&mut self, ctx: &egui::Context, tun: Option<bool>) {
+        let Some(path) = self.profiles.active_yaml_path(&clash_home_dir()) else {
+            self.local_message = Some("请先导入订阅或本地 YAML 配置".into());
+            return;
+        };
+        self.start_core_action(ctx, CoreAction::Start { path, tun, profile: None });
+    }
+
+    pub(crate) fn stop_core(&mut self, ctx: &egui::Context) {
+        self.start_core_action(ctx, CoreAction::Stop);
+    }
+
+    fn start_core_action(&mut self, ctx: &egui::Context, action: CoreAction) {
+        if self.is_op_busy() || self.runtime.closing.load(Ordering::Acquire) { return; }
+        let (tx, rx) = mpsc::channel();
+        self.pending_core = Some(rx);
+        self.core_message = Some(match &action {
+            CoreAction::Start { .. } => "正在切换代理内核…",
+            CoreAction::Stop => "正在停止代理内核…",
+        }.into());
+        ctx.request_repaint();
+        let ctx = ctx.clone();
+        let runtime = Arc::clone(&self.runtime);
+        std::thread::spawn(move || {
+            let mut core = runtime.core.lock().unwrap_or_else(|e| e.into_inner());
+            if runtime.closing.load(Ordering::Acquire) { return; }
+            let (result, profile) = match action {
+                CoreAction::Start { path, tun, profile } => {
+                    let old = core.settings().clone();
+                    let result = (|| {
+                        if let Some(tun) = tun {
+                            let mut desired = old.clone();
+                            desired.tun_enabled = tun;
+                            core.save_settings(desired)?;
+                        }
+                        core.start_or_reload(&path)?;
+                        Ok(())
+                    })();
+                    let result = if result.is_err() && tun.is_some() && core.settings() != &old {
+                        match core.save_settings(old) {
+                            Ok(()) => result,
+                            Err(error) => result.map_err(|original| format!("{original}；恢复设置失败：{error}")),
+                        }
+                    } else { result };
+                    (result, profile)
+                }
+                CoreAction::Stop => {
+                    let port = core.active_endpoint().map_or(core.settings().mixed_port, |ep| ep.mixed_port);
+                    system_proxy::disable_if_owned(port);
+                    core.stop();
+                    (Ok(()), None)
+                }
+            };
+            let outcome = CoreOutcome {
+                result, profile,
+                endpoint: core.active_endpoint().cloned(),
+                settings: core.settings().clone(),
+            };
+            drop(core);
+            let _ = tx.send(outcome);
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_core(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.pending_core else { return };
+        let outcome = match rx.try_recv() {
+            Ok(outcome) => outcome,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.pending_core = None;
+                self.core_message = Some("内核后台操作中断".into());
+                return;
+            }
+        };
+        self.pending_core = None;
+        self.settings = outcome.settings;
+        let changed = self.active_endpoint != outcome.endpoint;
+        let was_running = self.active_endpoint.is_some();
+        self.active_endpoint = outcome.endpoint;
+        if changed || outcome.result.is_ok() {
+            self.testing = false;
+            self.snapshot = Snapshot::default();
+            self.service = self.active_endpoint.as_ref().map(|ep| {
+                self.snapshot = Snapshot { busy: true, tun_enabled: ep.tun_enabled, ..Default::default() };
+                self.system_proxy.request(ctx, ep.mixed_port, None);
+                clash::Service::start(Config { endpoint: ep.endpoint.clone(), secret: ep.secret.clone() })
+            });
+            if self.service.is_none() && was_running {
+                self.system_proxy.request(ctx, self.settings.mixed_port, None);
+            }
+        }
+        if outcome.result.is_err() && self.active_endpoint.is_some() {
+            if let Some(service) = &self.service { let _ = service.tx.send(Command::Refresh); }
+        }
+        self.core_message = match outcome.result {
+            Ok(()) => {
+                if let Some(id) = outcome.profile {
+                    if let Err(error) = self.profiles.set_active(&clash_home_dir(), &id) {
+                        self.local_message = Some(format!("内核已切换，但保存订阅选择失败：{error}"));
+                    }
+                }
+                None
+            }
+            Err(error) => Some(error),
+        };
     }
 
     pub(crate) fn spawn_import_url(
@@ -404,10 +545,9 @@ impl State {
 
     pub(crate) fn switch_profile(&mut self, ctx: &egui::Context, id: &str) {
         let home = clash_home_dir();
-        match self.profiles.set_active(&home, id) {
-            Ok(()) => self.restart_core(ctx),
-            Err(e) => self.local_message = Some(e),
-        }
+        if !self.profiles.profiles.iter().any(|profile| profile.id == id) { return; }
+        let path = ProfileStore::profile_yaml_path(&home, id);
+        self.start_core_action(ctx, CoreAction::Start { path, tun: None, profile: Some(id.into()) });
     }
 
     pub(crate) fn delete_profile(&mut self, ctx: &egui::Context, id: &str) {
@@ -419,7 +559,7 @@ impl State {
                     if self.profiles.active_yaml_path(&home).is_some() {
                         self.restart_core(ctx);
                     } else {
-                        self.stop_core();
+                        self.stop_core(ctx);
                     }
                 }
                 self.local_message = Some("已删除订阅".into());
@@ -476,11 +616,9 @@ impl State {
 
 impl Drop for State {
     fn drop(&mut self) {
-        if self.initialized {
-            let port = self.core.settings().mixed_port;
-            system_proxy::disable_if_owned(port);
+        if self.initialized && !self.runtime.closing.load(Ordering::Acquire) {
             self.service = None;
-            self.core.stop();
+            self.runtime.shutdown();
         }
     }
 }
@@ -494,21 +632,27 @@ impl App {
     }
 
     pub fn shutdown_clash(&mut self) {
-        let port = self.clash.core.settings().mixed_port;
-        system_proxy::disable_if_owned(port);
         self.clash.service = None;
-        self.clash.core.stop();
+        self.clash.runtime.shutdown();
     }
 
     pub fn poll_clash(&mut self, ctx: &egui::Context, sleeping: bool) {
+        self.clash.poll_core(ctx);
         self.clash.poll_async_ops(ctx);
+        if self.clash.core_busy() { ctx.request_repaint_after(Duration::from_millis(120)); }
         if let Some(service) = &self.clash.service {
             service.set_sleeping(sleeping);
-            while let Ok(snapshot) = service.rx.try_recv() {
+            while let Ok(mut snapshot) = service.rx.try_recv() {
+                snapshot.delays = std::mem::take(&mut self.clash.snapshot.delays);
                 self.clash.snapshot = snapshot;
-                self.clash.local_message = None;
+                if !self.clash.core_busy() { self.clash.local_message = None; }
             }
-            ctx.request_repaint_after(Duration::from_secs(1));
+            if let Ok(result) = service.delay_rx.try_recv() {
+                self.clash.testing = false;
+                self.clash.snapshot.delays.extend(result.states);
+                if let Some(error) = result.error { self.clash.local_message = Some(error); }
+            }
+            ctx.request_repaint_after(if self.clash.testing { Duration::from_millis(120) } else { Duration::from_secs(1) });
         }
     }
 
@@ -531,12 +675,12 @@ impl App {
         let content_w = PAGE_W - 48.0;
 
         // 顶部双快捷开关：系统代理 + TUN 虚拟网卡
-        let port = self.clash.core.settings().mixed_port;
+        let port = self.clash.current_port();
         if c.live {
             self.clash.system_proxy.poll(c.ui.ctx(), port);
         }
         let sp_on = self.clash.system_proxy_enabled();
-        let tun_on = self.clash.core.settings().tun_enabled;
+        let tun_on = self.clash.tun_running();
         let sp_label = if sp_on {
             format!("系统代理: 开 (:{port})")
         } else {
@@ -551,7 +695,7 @@ impl App {
             half_w,
             &sp_label,
             "system-proxy",
-            c.live && self.clash.system_proxy.pending.is_none(),
+            c.live && !self.clash.core_busy() && self.clash.system_proxy.pending.is_none(),
             sp_on,
         ) {
             self.clash.toggle_system_proxy(c.ui.ctx());
@@ -653,7 +797,7 @@ impl App {
             H::Right,
         );
 
-        let enabled = snapshot.connected && !snapshot.busy;
+        let enabled = snapshot.connected && !snapshot.busy && !self.clash.core_busy();
         let mode_w = (content_w - 16.0) / 3.0;
         for (i, (mode, label)) in [("rule", "规则"), ("global", "全局"), ("direct", "直连")]
             .into_iter()
@@ -682,7 +826,7 @@ impl App {
                     self.settings_tab = crate::extras::SETTINGS_TAB_CLASH;
                     self.open_settings();
                 }
-            } else if button(c, mid - 75.0, 174.0, 150.0, "启动内置内核", "start-core", true, true) {
+            } else if button(c, mid - 75.0, 174.0, 150.0, "启动内置内核", "start-core", !self.clash.is_op_busy(), true) {
                 self.clash.restart_core(c.ui.ctx());
             }
             return;
@@ -696,7 +840,7 @@ impl App {
         c.text(
             group_center,
             112.0,
-            &c.fit(&group.name, 11.5, W::Semibold, (right_arrow_x - content_x - 36.0).max(120.0)),
+            &c.fit(&format!("{} · {}", group.name, group.now), 11.5, W::Semibold, (right_arrow_x - content_x - 36.0).max(120.0)),
             11.5,
             W::Semibold,
             theme::WHITE,
@@ -715,14 +859,10 @@ impl App {
             test_btn_w,
             "测速",
             "test-group",
-            enabled,
+            snapshot.connected && !self.clash.core_busy() && !self.clash.is_testing(),
             false,
         ) {
-            let url = self.clash.core.settings().delay_test_url.clone();
-            self.clash.send_command(Command::TestGroup {
-                group: group.name.clone(),
-                url,
-            });
+            self.clash.test_delay(DelayTarget::Group(group.name.clone()), group.options.clone());
         }
 
         // 4 列 × 3 行 节点网格（每页 12 个节点）

@@ -375,15 +375,58 @@ impl CoreManager {
         crate::model::atomic_write(&candidate_path, runtime_yaml.as_bytes())
             .map_err(|_| "写入临时运行配置失败".to_string())?;
         Self::validate_yaml(&home_dir, &candidate_path)?;
-        let _ = std::fs::remove_file(&runtime_path);
+        let previous_endpoint = self.endpoint.clone();
+        let previous_yaml = if previous_endpoint.is_some() {
+            Some(std::fs::read(&runtime_path).map_err(|_| "无法备份当前运行配置")?)
+        } else {
+            None
+        };
         std::fs::rename(&candidate_path, &runtime_path)
             .map_err(|_| "切换运行时配置失败".to_string())?;
 
+        let desired = RuntimeEndpoint {
+            endpoint: format!("http://127.0.0.1:{controller_port}"),
+            secret,
+            mixed_port: self.settings.mixed_port,
+            tun_enabled: self.settings.tun_enabled,
+        };
         self.stop();
+        match self.start_runtime(&home_dir, &runtime_path, desired, controller_port) {
+            Ok(ep) => Ok(ep),
+            Err(error) => {
+                // A failed launch can still have created a child process.
+                self.stop();
+                if let (Some(previous), Some(yaml)) = (previous_endpoint, previous_yaml) {
+                    let port = previous.endpoint.rsplit_once(':').and_then(|(_, p)| p.parse().ok());
+                    let restored = crate::model::atomic_write(&runtime_path, &yaml)
+                        .map_err(|e| format!("恢复原配置文件失败：{e}"))
+                        .and_then(|()| {
+                            let port = port.ok_or("原控制端口无效")?;
+                            self.start_runtime(&home_dir, &runtime_path, previous, port)
+                        });
+                    return match restored {
+                        Ok(_) => Err(format!("{error}；已重新启动原配置")),
+                        Err(restore_error) => {
+                            self.stop();
+                            Err(format!("{error}；无法恢复原配置：{restore_error}"))
+                        }
+                    };
+                }
+                Err(error)
+            }
+        }
+    }
 
+    fn start_runtime(
+        &mut self,
+        home_dir: &Path,
+        runtime_path: &Path,
+        desired: RuntimeEndpoint,
+        controller_port: u16,
+    ) -> Result<RuntimeEndpoint, String> {
         let bin = Self::core_binary_path()?;
-        if self.settings.tun_enabled && !Self::is_elevated() {
-            return self.launch_elevated(&bin, &home_dir, &runtime_path, controller_port, secret);
+        if desired.tun_enabled && !Self::is_elevated() {
+            return self.launch_elevated(&bin, home_dir, runtime_path, controller_port, desired);
         }
 
         let mut cmd = Command::new(&bin);
@@ -430,14 +473,8 @@ impl CoreManager {
         self.elevated_active = false;
         wait_for_controller(controller_port, Duration::from_secs(5))?;
 
-        let ep = RuntimeEndpoint {
-            endpoint: format!("http://127.0.0.1:{controller_port}"),
-            secret,
-            mixed_port: self.settings.mixed_port,
-            tun_enabled: self.settings.tun_enabled,
-        };
-        self.endpoint = Some(ep.clone());
-        Ok(ep)
+        self.endpoint = Some(desired.clone());
+        Ok(desired)
     }
 
     pub fn request_elevated_tun(&mut self, profile_yaml_path: &Path) -> Result<RuntimeEndpoint, String> {
@@ -453,7 +490,7 @@ impl CoreManager {
         home_dir: &Path,
         runtime_path: &Path,
         controller_port: u16,
-        secret: String,
+        desired: RuntimeEndpoint,
     ) -> Result<RuntimeEndpoint, String> {
         #[cfg(windows)]
         {
@@ -466,21 +503,15 @@ impl CoreManager {
             self.elevated_active = true;
             push_log(&self.logs, "已通过管理员权限启动 Mihomo 内核（TUN 模式）".into());
             wait_for_controller(controller_port, Duration::from_secs(7))?;
-            let ep = RuntimeEndpoint {
-                endpoint: format!("http://127.0.0.1:{controller_port}"),
-                secret,
-                mixed_port: self.settings.mixed_port,
-                tun_enabled: true,
-            };
-            if let Ok(raw) = serde_json::to_vec(&ep) {
+            if let Ok(raw) = serde_json::to_vec(&desired) {
                 let _ = crate::model::atomic_write(&elevated_state_path(home_dir), &raw);
             }
-            self.endpoint = Some(ep.clone());
-            Ok(ep)
+            self.endpoint = Some(desired.clone());
+            Ok(desired)
         }
         #[cfg(not(windows))]
         {
-            let _ = (bin, home_dir, runtime_path, controller_port, secret);
+            let _ = (bin, home_dir, runtime_path, controller_port, desired);
             Err("TUN 提权仅支持 Windows".into())
         }
     }

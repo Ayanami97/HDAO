@@ -1,7 +1,7 @@
 //! HDAO 设置窗口内嵌的代理管理页（订阅管理、代理与测速、网络与 TUN、连接与日志）。
 use crate::{
     app::App,
-    clash::{Command, DelayState},
+    clash::{Command, DelayState, DelayTarget},
     clash_ui::{bytes, ManagerTab},
     extras::{settings_card, settings_label, settings_segmented},
 };
@@ -214,7 +214,8 @@ impl App {
 
     fn draw_proxies_tab(&mut self, ui: &mut egui::Ui) {
         let snapshot = self.clash.snapshot.clone();
-        let enabled = snapshot.connected && !snapshot.busy;
+        let enabled = snapshot.connected && !snapshot.busy && !self.clash.core_busy();
+        let can_test = snapshot.connected && !self.clash.core_busy() && !self.clash.is_testing();
         let weak = ui.visuals().weak_text_color();
 
         settings_card(ui, |ui| {
@@ -255,12 +256,8 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("{} · 当前：{}", active_group.name, active_group.now)).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add_enabled(enabled, egui::Button::new("一键测速")).clicked() {
-                        let url = self.clash.core.settings().delay_test_url.clone();
-                        self.clash.send_command(Command::TestGroup {
-                            group: active_group.name.clone(),
-                            url,
-                        });
+                    if ui.add_enabled(can_test, egui::Button::new("一键测速")).clicked() {
+                        self.clash.test_delay(DelayTarget::Group(active_group.name.clone()), active_group.options.clone());
                     }
                     if ui.add_enabled(enabled, egui::Button::new("刷新")).clicked() {
                         self.clash.send_command(Command::Refresh);
@@ -269,7 +266,12 @@ impl App {
             });
             ui.add_space(6.0);
 
-            let mut nodes = active_group.options.clone();
+            ui.add(egui::TextEdit::singleline(&mut self.clash.node_filter).hint_text("搜索节点"));
+            let needle = self.clash.node_filter.trim().to_lowercase();
+            let mut nodes: Vec<_> = active_group.options.iter()
+                .filter(|name| needle.is_empty() || name.to_lowercase().contains(&needle))
+                .cloned()
+                .collect();
             if self.clash.sort_by_delay {
                 nodes.sort_by_key(|name| match snapshot.delays.get(name) {
                     Some(DelayState::Ms(ms)) => (0, *ms),
@@ -279,51 +281,53 @@ impl App {
                 });
             }
 
-            for node in &nodes {
-                let is_now = *node == active_group.now;
-                let delay = snapshot.delays.get(node).copied();
-                let (badge_text, badge_color) = delay_badge(delay, weak);
-                ui.horizontal(|ui| {
-                    let prefix = if is_now { "● " } else { "○ " };
-                    let label = format!("{prefix}{node}");
-                    if ui
-                        .add_enabled(
-                            enabled,
-                            egui::SelectableLabel::new(is_now, RichText::new(label).size(13.0)),
-                        )
-                        .clicked()
-                    {
-                        self.clash.send_command(Command::Select {
-                            group: active_group.name.clone(),
-                            proxy: node.clone(),
-                        });
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if matches!(delay, Some(DelayState::Testing)) {
-                            ui.add(egui::Spinner::new().size(14.0));
-                        } else if ui
+            if nodes.is_empty() {
+                ui.label("没有匹配的节点");
+            }
+            egui::ScrollArea::vertical().id_salt(("proxy-nodes", &active_group.name, &needle))
+                .max_height(360.0).show_rows(ui, 20.0, nodes.len(), |ui, range| {
+                for node in &nodes[range] {
+                    let is_now = *node == active_group.now;
+                    let delay = snapshot.delays.get(node).copied();
+                    let (badge_text, badge_color) = delay_badge(delay, weak);
+                    ui.horizontal(|ui| {
+                        let prefix = if is_now { "● " } else { "○ " };
+                        let label = format!("{prefix}{node}");
+                        if ui
                             .add_enabled(
                                 enabled,
-                                egui::Button::new(RichText::new(badge_text).color(badge_color).small()),
+                                egui::SelectableLabel::new(is_now, RichText::new(label).size(13.0)),
                             )
                             .clicked()
                         {
-                            let url = self.clash.core.settings().delay_test_url.clone();
-                            self.clash.send_command(Command::TestProxy {
+                            self.clash.send_command(Command::Select {
+                                group: active_group.name.clone(),
                                 proxy: node.clone(),
-                                url,
                             });
                         }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if matches!(delay, Some(DelayState::Testing)) {
+                                ui.add(egui::Spinner::new().size(14.0));
+                            } else if ui
+                                .add_enabled(
+                                    can_test,
+                                    egui::Button::new(RichText::new(badge_text).color(badge_color).small()),
+                                )
+                                .clicked()
+                            {
+                                self.clash.test_delay(DelayTarget::Proxy(node.clone()), vec![node.clone()]);
+                            }
+                        });
                     });
-                });
-            }
+                }
+            });
         });
     }
 
     fn draw_network_tab(&mut self, ui: &mut egui::Ui) {
         let busy = self.clash.is_op_busy();
         let weak = ui.visuals().weak_text_color();
-        let mut settings = self.clash.core.settings().clone();
+        let mut settings = self.clash.settings().clone();
         let elevated = crate::clash_core::CoreManager::is_elevated();
 
         settings_label(ui, "代理开关");
@@ -354,23 +358,24 @@ impl App {
 
         settings_label(ui, "内核与端口配置");
         settings_card(ui, |ui| {
-            let mut changed = false;
-            ui.horizontal(|ui| {
-                ui.label("混合端口（mixed-port）");
-                if ui
-                    .add(egui::TextEdit::singleline(&mut self.clash.port_input).desired_width(80.0))
-                    .changed()
-                {
-                    if let Ok(p) = self.clash.port_input.trim().parse::<u16>() {
-                        if p > 0 {
-                            settings.mixed_port = p;
-                            changed = true;
+            ui.add_enabled_ui(!busy, |ui| {
+                let mut changed = false;
+                ui.horizontal(|ui| {
+                    ui.label("混合端口（mixed-port）");
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut self.clash.port_input).desired_width(80.0))
+                        .changed()
+                    {
+                        if let Ok(p) = self.clash.port_input.trim().parse::<u16>() {
+                            if p > 0 {
+                                settings.mixed_port = p;
+                                changed = true;
+                            }
                         }
                     }
-                }
-                if ui.checkbox(&mut settings.allow_lan, "允许局域网连接").changed() {
-                    changed = true;
-                }
+                    if ui.checkbox(&mut settings.allow_lan, "允许局域网连接").changed() {
+                        changed = true;
+                    }
             });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -400,7 +405,7 @@ impl App {
                 changed = true;
             }
             if changed {
-                let _ = self.clash.core.save_settings(settings);
+                if let Err(error) = self.clash.save_settings(settings) { self.clash.set_message(error); }
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -408,8 +413,9 @@ impl App {
                     self.clash.restart_core(ui.ctx());
                 }
                 if ui.add_enabled(!busy, egui::Button::new("停止内核")).clicked() {
-                    self.clash.stop_core();
+                    self.clash.stop_core(ui.ctx());
                 }
+            });
             });
         });
     }
@@ -436,7 +442,7 @@ impl App {
 
         settings_label(ui, "内置 Mihomo 运行日志");
         settings_card(ui, |ui| {
-            let logs = self.clash.core.recent_logs();
+            let logs = self.clash.recent_logs();
             if logs.is_empty() {
                 ui.label(RichText::new("暂无日志输出").color(weak));
             } else {
