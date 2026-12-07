@@ -99,8 +99,8 @@ flowchart LR
 - **失败处理**：`src/clash_core.rs` 先校验候选 YAML，再停止现有进程。校验失败不动运行中的配置；新进程启动失败时，尝试还原并重启原配置。显式切订阅只有在内核启动成功后才更新选中项。真实重启仍可能短暂断开网络，不是热重载。
 - **测速与控制解耦**：`src/clash.rs` 把单节点和整组测速放到独立后台队列；未测完也可以切换节点或模式。最多一个测速任务，内核实例变化时丢弃旧实例的测速结果。
 - **管理页**：`src/clash_manager_ui.rs` 支持当前代理组内按名称搜索，长列表只绘制可见行；信息岛保留原有快捷卡片，并在组名旁显示当前节点。
-- **验证入口**：`cargo test --locked --lib --features sdk-js,sdk-material clash -- --test-threads=1`。回归用例 `can_switch_nodes_while_group_delay_request_is_pending` 使用本机模拟控制器：挂起整组测速，要求换节点请求能先到达，再放行测速响应。首次 Windows 定向测试通过 29 项、跳过 1 项；未操作实际代理设置。
-- **Windows 手动验收**：在独立测试配置中，分别切订阅、开启/关闭 TUN，观察窗口能否继续响应；在慢速整组测速期间切换节点；用无效订阅确认原内核继续工作。不要用两款客户端同时接管系统代理或 TUN。实际转发、DNS 和路由性能尚未与 FlClash 实测对比。
+- **验证入口**：`cargo test --locked --lib --features sdk-js,sdk-material clash -- --test-threads=1`。回归用例 `can_switch_nodes_while_group_delay_request_is_pending` 使用本机模拟控制器：挂起整组测速，要求换节点请求能先到达，再放行测速响应。Windows 验收分支定向测试通过 30 项，跳过 1 项（读取当前系统代理及外部 Clash 配置）；本轮没有实测 TUN、转发吞吐或实际订阅。
+- **Windows 手动验收**：在独立测试配置中，分别切订阅、开启/关闭 TUN，观察窗口能否继续响应；在慢速整组测速期间切换节点；用无效订阅确认原内核继续工作。测 TUN 前请完全退出 FlClash 或其他 Mihomo 客户端。本轮未改变旧版提权 Mihomo 的按名称清理逻辑，不能用两款客户端并跑做 TUN 验收。实际转发、DNS 和路由性能尚未与 FlClash 实测对比。
 
 ## 5. 数据目录与迁移机制
 
