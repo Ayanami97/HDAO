@@ -259,8 +259,9 @@ impl App {
                     if ui.add_enabled(can_test, egui::Button::new("一键测速")).clicked() {
                         self.clash.test_delay(DelayTarget::Group(active_group.name.clone()), active_group.options.clone());
                     }
-                    if ui.add_enabled(enabled, egui::Button::new("刷新")).clicked() {
-                        self.clash.send_command(Command::Refresh);
+                    let can_refresh = enabled || (!self.clash.is_op_busy() && self.clash.has_active_remote_profile());
+                    if ui.add_enabled(can_refresh, egui::Button::new("刷新")).clicked() {
+                        self.clash.refresh_and_update(ui.ctx());
                     }
                 });
             });
@@ -404,6 +405,16 @@ impl App {
             if ui.checkbox(&mut settings.auto_start_core, "启动 HDAO 时自动启动内置内核").changed() {
                 changed = true;
             }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label("自动更新订阅");
+                for (hours, label) in [(0, "关闭"), (6, "6 小时"), (12, "12 小时"), (24, "24 小时"), (72, "3 天")] {
+                    if ui.selectable_label(settings.auto_update_interval_hours == hours, label).clicked() {
+                        settings.auto_update_interval_hours = hours;
+                        changed = true;
+                    }
+                }
+            });
             if changed {
                 if let Err(error) = self.clash.save_settings(settings) { self.clash.set_message(error); }
             }

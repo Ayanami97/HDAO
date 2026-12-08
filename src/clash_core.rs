@@ -22,6 +22,7 @@ pub struct CoreSettings {
     pub tun_stack: String,
     pub system_proxy_enabled: bool,
     pub auto_start_core: bool,
+    pub auto_update_interval_hours: u32,
     pub delay_test_url: String,
     pub mode: String,
 }
@@ -35,6 +36,7 @@ impl Default for CoreSettings {
             tun_stack: "system".into(),
             system_proxy_enabled: false,
             auto_start_core: true,
+            auto_update_interval_hours: 24,
             delay_test_url: "https://www.gstatic.com/generate_204".into(),
             mode: "rule".into(),
         }

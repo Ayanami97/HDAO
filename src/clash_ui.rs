@@ -155,6 +155,7 @@ pub(crate) struct State {
     local_message: Option<String>,
     system_proxy: ProxyControl,
     pending_op: Option<mpsc::Receiver<AsyncOpOutcome>>,
+    last_auto_update_attempt: Option<Instant>,
 }
 
 impl Default for State {
@@ -187,6 +188,7 @@ impl Default for State {
             local_message: None,
             system_proxy: ProxyControl::default(),
             pending_op: None,
+            last_auto_update_attempt: None,
         }
     }
 }
@@ -544,6 +546,51 @@ impl State {
         }
     }
 
+    pub(crate) fn has_active_remote_profile(&self) -> bool {
+        self.profiles
+            .active_meta()
+            .is_some_and(|meta| meta.url.is_some())
+    }
+
+    pub(crate) fn refresh_and_update(&mut self, ctx: &egui::Context) {
+        if let Some(meta) = self.profiles.active_meta().cloned() {
+            if meta.url.is_some() && !self.is_op_busy() {
+                self.last_auto_update_attempt = Some(Instant::now());
+                self.spawn_update_profile(ctx, meta.id);
+            }
+        }
+        if self.service.is_some() && !self.snapshot.busy {
+            self.send_command(Command::Refresh);
+        }
+    }
+
+    fn maybe_auto_update(&mut self, ctx: &egui::Context) {
+        if !self.initialized || self.is_op_busy() {
+            return;
+        }
+        let interval_hours = self.settings.auto_update_interval_hours;
+        if interval_hours == 0 {
+            return;
+        }
+        if self
+            .last_auto_update_attempt
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(15 * 60))
+        {
+            return;
+        }
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let Some(meta) = self.profiles.active_meta().cloned() else {
+            return;
+        };
+        if profile_auto_update_due(&meta, interval_hours, now_unix) {
+            self.last_auto_update_attempt = Some(Instant::now());
+            self.spawn_update_profile(ctx, meta.id);
+        }
+    }
+
     pub(crate) fn spawn_update_profile(&mut self, ctx: &egui::Context, id: String) {
         if self.pending_op.is_some() {
             return;
@@ -657,6 +704,9 @@ impl App {
     pub fn poll_clash(&mut self, ctx: &egui::Context, sleeping: bool) {
         self.clash.poll_core(ctx);
         self.clash.poll_async_ops(ctx);
+        if !sleeping {
+            self.clash.maybe_auto_update(ctx);
+        }
         if self.clash.core_busy() { ctx.request_repaint_after(Duration::from_millis(120)); }
         if let Some(service) = &self.clash.service {
             service.set_sleeping(sleeping);
@@ -733,6 +783,8 @@ impl App {
 
         let body = c.shifted(0.0, 32.0);
         let c = &body;
+        let can_refresh = (!self.clash.is_op_busy() && self.clash.has_active_remote_profile())
+            || (!self.clash.snapshot.busy && self.clash.service.is_some());
         if button(
             c,
             content_x + content_w - 166.0,
@@ -740,10 +792,10 @@ impl App {
             50.0,
             "刷新",
             "refresh",
-            !self.clash.snapshot.busy && self.clash.service.is_some(),
+            can_refresh,
             false,
         ) {
-            self.clash.send_command(Command::Refresh);
+            self.clash.refresh_and_update(c.ui.ctx());
         }
 
         self.clash_controls(c, content_x, content_w);
@@ -1000,9 +1052,39 @@ impl App {
     }
 }
 
+pub(crate) fn profile_auto_update_due(meta: &ProfileMeta, interval_hours: u32, now_unix: i64) -> bool {
+    if interval_hours == 0 || meta.url.is_none() {
+        return false;
+    }
+    now_unix.saturating_sub(meta.updated_at) >= i64::from(interval_hours) * 3600
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_auto_update_due_respects_interval_and_remote_url() {
+        let local = ProfileMeta {
+            id: "local".into(),
+            name: "Local".into(),
+            url: None,
+            updated_at: 0,
+            usage: None,
+        };
+        assert!(!profile_auto_update_due(&local, 24, 100_000));
+
+        let remote = ProfileMeta {
+            id: "remote".into(),
+            name: "Remote".into(),
+            url: Some("https://example.com/sub".into()),
+            updated_at: 10_000,
+            usage: None,
+        };
+        assert!(!profile_auto_update_due(&remote, 0, 10_000 + 24 * 3600));
+        assert!(!profile_auto_update_due(&remote, 24, 10_000 + 24 * 3600 - 1));
+        assert!(profile_auto_update_due(&remote, 24, 10_000 + 24 * 3600));
+    }
 
     #[test]
     fn clash_default_does_not_connect_or_read_configuration() {
